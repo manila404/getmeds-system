@@ -99,6 +99,10 @@ router.post('/:id/messages', require('../controllers/orderMessages.controller').
 router.post('/:id/complete', blockMedrepWritesOnImported, c.completeOrder);
 // Nov 10, 2026: MedRep/Team Lead/Management cancels and archives an order on hold when it cannot proceed
 router.post('/:id/cancel-held', blockMedrepWritesOnImported, c.cancelHeld);
+// Dec 2, 2026: Two-way cancel confirmation between MedRep and Dispatch
+router.post('/:id/cancel-request', blockMedrepWritesOnImported, c.requestCancel);
+router.post('/:id/cancel-confirm', blockMedrepWritesOnImported, c.confirmCancel);
+router.post('/:id/cancel-decline', blockMedrepWritesOnImported, c.declineCancel);
 // Sep 26, 2026: the MedRep answers a PHARMACY rejection of the prescription. Goes to
 // Pharmacy only; Finance's track is untouched. Who may is checked in the controller.
 router.post('/:id/resubmit-prescription', blockMedrepWritesOnImported, require('../controllers/pharmacy.controller').resubmitPrescription);

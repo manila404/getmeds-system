@@ -27,8 +27,11 @@ const HOLD_EVENTS = new Set([
   'MANAGEMENT_SENT_BACK',
   'STOCK_HOLD',
   'STOCK_HOLD_REMINDER',
+  'DISPATCH_CANCEL_REQUESTED',
+  'MEDREP_CANCEL_REQUESTED',
+  'ORDER_CANCELLED',
 ]);
-const HOLD_ROLES = new Set(['medrep', 'team_lead']);
+const HOLD_ROLES = new Set(['medrep', 'team_lead', 'dispatch']);
 const APPROVER_ROLES = new Set(['finance', 'management']);
 const REMIND_MIN = 5;
 const BELL_MIN = 10;

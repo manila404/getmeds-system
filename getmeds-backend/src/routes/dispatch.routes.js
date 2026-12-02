@@ -41,6 +41,9 @@ router.get('/recent', c.getRecent);
 router.get('/on-hold', c.getOnHold);
 router.post('/orders/:id/hold', c.holdOrder);
 router.post('/orders/:id/hold/lift', c.liftHold);
+router.post('/orders/:id/cancel-request', c.requestCancel);
+router.post('/orders/:id/cancel-confirm', c.confirmCancel);
+router.post('/orders/:id/cancel-decline', c.declineCancel);
 router.get('/orders/:id/slip', c.getSlip);
 // Sep 25, 2026: the prescription gate. An order whose prescription the
 // pharmacist has not verified (or has rejected) cannot be confirmed for

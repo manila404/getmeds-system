@@ -12,6 +12,7 @@ const { applyB1T1, activeB1T1ProductIds } = require('../services/promoService');
 const zohoRetryService = require('../services/zohoRetryService');
 const { pushUnsyncedAttachments } = require('../services/zohoAttachmentSync');
 const { isDryRunMode, getTestCustomerZohoIds } = require('../services/zohoTestFlags');
+const cancelRequestService = require('../services/cancelRequestService');
 // Sep 12, 2026: under this switch a direct order also stops at so_created, for
 // Finance's Confirm order. See services/workflowV2Service.js.
 // Sep 1, 2026: syncFromZoho below is the manual mirror of every webhook
@@ -1008,7 +1009,7 @@ exports.getById = async (req, res, next) => {
     res.json({
       success: true,
       data: {
-        order: { ...order, finance_hold: isFinHold, resubmittable, resume_to: resumeTo, entered_tracking: enteredTracking, sent_back: sentBackInfo, dispatch_hold: dispatchHold, rx: await rxStatusForOrder(order), refund_request: await refundRequestService.latestForOrder(order.id).catch(() => null) },
+        order: { ...order, finance_hold: isFinHold, resubmittable, resume_to: resumeTo, entered_tracking: enteredTracking, sent_back: sentBackInfo, dispatch_hold: dispatchHold, cancel_request: await cancelRequestService.latestCancelRequest(order), rx: await rxStatusForOrder(order), refund_request: await refundRequestService.latestForOrder(order.id).catch(() => null) },
         items,
         payment,
         dispatch,
@@ -4498,6 +4499,199 @@ exports.cancelHeld = async (req, res, next) => {
         status: 'cancelled',
         refund_status: refundStatus,
         message: `Order cancelled and archived${needsRefund ? ' (refund requested)' : ' (no refund needed)'}.`
+      }
+    });
+  } catch (err) { next(err); }
+};
+
+async function canMedrepActOnCancel(user, order) {
+  const role = String(user?.role || '').toLowerCase();
+  if (['management', 'admin'].includes(role)) return true;
+  if (role === 'medrep') return canActOnOrder(user, order);
+  if (role === 'team_lead') {
+    return isTeamLeadsOwnOrder(user, order) || (await teamScopeService.canAccessOrder(user, order));
+  }
+  return false;
+}
+
+/**
+ * POST /api/orders/:id/cancel-request { reason, needs_refund? }
+ *   MedRep / Team Lead requests to cancel an active order. Alerts Dispatch
+ *   (highlighted in red on Dispatch Board) so Dispatch can confirm or decline.
+ */
+exports.requestCancel = async (req, res, next) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'A reason is required to cancel this order.' } });
+    }
+    if (reason.length > 500) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'The reason is too long (500 characters at most).' } });
+    }
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    if (!(await canMedrepActOnCancel(req.user, order))) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have permission to cancel this order.' } });
+    }
+    if (cancelRequestService.TERMINAL_STATUSES.includes(order.status)) {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_TERMINAL', message: `Order is already "${order.status}".` } });
+    }
+
+    const existing = await cancelRequestService.latestCancelRequest(order);
+    if (existing?.side === 'medrep') {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_REQUESTED', message: 'Cancellation was already requested and is waiting on Dispatch confirmation.' } });
+    }
+    if (existing?.side === 'dispatch') {
+      return res.status(409).json({ success: false, error: { code: 'DISPATCH_REQUESTED', message: 'Dispatch already requested cancellation — confirm it directly instead.' } });
+    }
+
+    const role = String(req.user?.role || '').toLowerCase();
+    const actor = await resolveActor(req.user, ['medrep', 'team_lead'].includes(role) ? 'medrep' : 'management');
+    const needsRefund = req.body?.needs_refund === true;
+
+    await logEvent({
+      orderId: order.id,
+      eventType: 'MEDREP_CANCEL_REQUESTED',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      notes: `MedRep (${actor.name}) requested cancellation: ${reason}`,
+      metadata: { reason, needs_refund: needsRefund, initiated_by: 'medrep' }
+    });
+
+    const dispatchIds = (await getUserIdsByRole('dispatch', 'admin')).filter((id) => Number(id) !== Number(actor.id));
+    if (dispatchIds.length) {
+      await notify({
+        orderId: order.id,
+        recipientIds: dispatchIds,
+        message: `CANCEL REQUEST from ${actor.name} on ${order.getmeds_order_id}: ${reason}. Please confirm on the Dispatch Board.`,
+        eventType: 'MEDREP_CANCEL_REQUESTED',
+        orderData: order
+      });
+    }
+
+    const cancel_request = await cancelRequestService.latestCancelRequest(order);
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        cancel_request,
+        message: `Cancellation request sent to Dispatch for ${order.getmeds_order_id}.`
+      }
+    });
+  } catch (err) { next(err); }
+};
+
+/**
+ * POST /api/orders/:id/cancel-confirm { needs_refund? }
+ *   MedRep confirms a Dispatch-initiated cancel request.
+ */
+exports.confirmCancel = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    if (!(await canMedrepActOnCancel(req.user, order))) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have permission to confirm cancellation on this order.' } });
+    }
+    if (cancelRequestService.TERMINAL_STATUSES.includes(order.status)) {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_TERMINAL', message: `Order is already "${order.status}".` } });
+    }
+
+    const existing = await cancelRequestService.latestCancelRequest(order);
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!existing && !['admin', 'management'].includes(role)) {
+      return res.status(409).json({ success: false, error: { code: 'NO_CANCEL_REQUEST', message: 'No pending Dispatch cancel request on this order.' } });
+    }
+    if (existing?.side === 'medrep' && !['admin', 'management'].includes(role)) {
+      return res.status(409).json({ success: false, error: { code: 'WAITING_DISPATCH', message: 'Waiting for Dispatch to confirm your cancel request.' } });
+    }
+
+    const reason = String(req.body?.reason || existing?.reason || 'Confirmed cancellation').trim();
+    const needsRefund = req.body?.needs_refund !== undefined ? req.body.needs_refund === true : Boolean(existing?.needs_refund);
+    const actor = await resolveActor(req.user, ['medrep', 'team_lead'].includes(role) ? 'medrep' : 'management');
+
+    await cancelRequestService.executeCancelOrder({ order, actor, reason, needsRefund });
+
+    const dispatchIds = (await getUserIdsByRole('dispatch')).filter((id) => Number(id) !== Number(actor.id));
+    if (dispatchIds.length) {
+      await notify({
+        orderId: order.id,
+        recipientIds: dispatchIds,
+        message: `${actor.name} confirmed cancellation of ${order.getmeds_order_id}: ${reason}.`,
+        eventType: 'ORDER_CANCELLED',
+        orderData: order
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        status: 'cancelled',
+        cancel_request: null,
+        message: `Order ${order.getmeds_order_id} is now cancelled.`
+      }
+    });
+  } catch (err) { next(err); }
+};
+
+/**
+ * POST /api/orders/:id/cancel-decline { reason? }
+ *   MedRep declines Dispatch's cancel request (or withdraws MedRep's own request).
+ */
+exports.declineCancel = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    if (!(await canMedrepActOnCancel(req.user, order))) {
+      return res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'You do not have permission to respond on this order.' } });
+    }
+
+    const existing = await cancelRequestService.latestCancelRequest(order);
+    if (!existing) {
+      return res.status(409).json({ success: false, error: { code: 'NO_CANCEL_REQUEST', message: 'There is no pending cancel request on this order.' } });
+    }
+
+    const note = String(req.body?.reason || '').trim();
+    const role = String(req.user?.role || '').toLowerCase();
+    const actor = await resolveActor(req.user, ['medrep', 'team_lead'].includes(role) ? 'medrep' : 'management');
+    const isWithdraw = existing.side === 'medrep';
+
+    await logEvent({
+      orderId: order.id,
+      eventType: 'CANCEL_REQUEST_DECLINED',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      notes: isWithdraw
+        ? `MedRep (${actor.name}) withdrew cancellation request.${note ? ` ${note}` : ''}`
+        : `MedRep (${actor.name}) kept order active (declined Dispatch cancel request).${note ? ` ${note}` : ''}`,
+      metadata: { declined_side: existing.side, reason: note || null }
+    });
+
+    const dispatchIds = (await getUserIdsByRole('dispatch')).filter((id) => Number(id) !== Number(actor.id));
+    if (dispatchIds.length) {
+      await notify({
+        orderId: order.id,
+        recipientIds: dispatchIds,
+        message: isWithdraw
+          ? `Order ${order.getmeds_order_id}: ${actor.name} withdrew the cancel request — keep preparing the order.`
+          : `Order ${order.getmeds_order_id}: ${actor.name} did NOT confirm cancellation — keep the order active.${note ? ` (${note})` : ''}`,
+        eventType: 'CANCEL_REQUEST_DECLINED',
+        orderData: order
+      });
+    }
+
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        cancel_request: null,
+        message: isWithdraw ? 'Cancel request withdrawn.' : 'Kept order active and notified Dispatch.'
       }
     });
   } catch (err) { next(err); }

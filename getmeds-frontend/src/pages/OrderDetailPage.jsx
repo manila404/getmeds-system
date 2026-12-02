@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare } from 'lucide-react';
+import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare, Ban } from 'lucide-react';
 import client from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { formatPHT } from '../utils/dateUtils';
@@ -41,6 +41,7 @@ import ZohoSalespersonCombo from '../components/orders/ZohoSalespersonCombo';
 import ConfirmChangesModal from '../components/orders/ConfirmChangesModal';
 import CompleteOrderModal from '../components/orders/CompleteOrderModal';
 import CancelHeldModal from '../components/orders/CancelHeldModal';
+import CancelOrderModal from '../components/orders/CancelOrderModal';
 
 // Sep 7, 2026 (2): mirrors orders.controller.js's / OrderForm.jsx's exact
 // lists for the new "Edit Details" panel below — kept as a duplicate
@@ -181,6 +182,10 @@ const EVENT_LABELS = {
   DISPATCH_RELEASED: 'RELEASED BY DISPATCH',
   DISPATCH_HOLD: 'ON HOLD BY DISPATCH',
   DISPATCH_HOLD_LIFTED: 'DISPATCH HOLD LIFTED',
+  DISPATCH_CANCEL_REQUESTED: 'DISPATCH REQUESTED CANCEL',
+  MEDREP_CANCEL_REQUESTED: 'MEDREP REQUESTED CANCEL',
+  CANCEL_REQUEST_DECLINED: 'CANCEL REQUEST DECLINED',
+  ORDER_CANCELLED: 'ORDER CANCELLED',
   CUSTOMER_LINKED_TO_ZOHO: 'CUSTOMER LINKED TO ZOHO',
   ORDER_CUSTOMER_RELINKED: 'CUSTOMER CHANGED BY MANAGEMENT',
   DRAFT_CANCELLED: 'DRAFT CANCELLED',
@@ -613,6 +618,40 @@ const OrderDetailPage = () => {
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not release this order', { duration: 8000 })
+  });
+
+  const [cancelOrderOpen, setCancelOrderOpen] = useState(false);
+  const requestCancelMutation = useMutation({
+    mutationFn: ({ reason, needs_refund }) =>
+      client.post(`/api/orders/${id}/cancel-request`, { reason, needs_refund }).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Cancellation request sent to Dispatch.');
+      setCancelOrderOpen(false);
+      qc.invalidateQueries({ queryKey: ['order', id] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['dispatch-recent'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not send cancellation request')
+  });
+  const confirmCancelMutation = useMutation({
+    mutationFn: () => client.post(`/api/orders/${id}/cancel-confirm`).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Order cancelled.');
+      qc.invalidateQueries({ queryKey: ['order', id] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['dispatch-recent'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not confirm cancellation')
+  });
+  const declineCancelMutation = useMutation({
+    mutationFn: () => client.post(`/api/orders/${id}/cancel-decline`).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Order kept active.');
+      qc.invalidateQueries({ queryKey: ['order', id] });
+      qc.invalidateQueries({ queryKey: ['orders'] });
+      qc.invalidateQueries({ queryKey: ['dispatch-recent'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not update cancel request')
   });
 
   // Oct 12, 2026: Management/Admin restore a cancelled draft (stock is back); a pending refund is closed.
@@ -1072,9 +1111,82 @@ const OrderDetailPage = () => {
               >
                 🖨️ {splits.length > 0 ? `Print SOs & Address (${splits.length + 1})` : 'Print SO & Address'}
               </button>
+              {!['completed', 'cancelled', 'deleted'].includes(order.status) && canActOnOrder && !order.cancel_request && (
+                <button
+                  type="button"
+                  onClick={() => setCancelOrderOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md border border-red-300 bg-white text-xs font-semibold text-red-700 hover:bg-red-50"
+                  title="Request to cancel this order (alerts Dispatch to confirm)"
+                >
+                  <Ban className="w-3.5 h-3.5" /> Cancel Order
+                </button>
+              )}
             </div>
           </div>
         </div>
+        {!['completed', 'cancelled', 'deleted'].includes(order.status) && order.cancel_request && (
+          <div className={`mb-4 rounded-lg border px-4 py-3 text-[13px] flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            order.cancel_request.side === 'dispatch'
+              ? 'border-red-300 bg-red-50 text-red-950'
+              : 'border-amber-300 bg-amber-50 text-amber-950'
+          }`}>
+            <div>
+              {order.cancel_request.side === 'dispatch' ? (
+                <>
+                  <p className="font-semibold flex items-center gap-1.5">
+                    <Ban className="w-4 h-4 text-red-700 shrink-0" />
+                    Dispatch requested to cancel this order{order.cancel_request.by ? ` · ${order.cancel_request.by}` : ''}
+                  </p>
+                  <p className="mt-0.5 text-xs text-red-900">
+                    Reason: <strong>{order.cancel_request.reason || '—'}</strong>. Confirm to cancel the order, or keep it active.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="font-semibold">
+                    ⏳ Cancellation requested — waiting for Dispatch confirmation
+                  </p>
+                  <p className="mt-0.5 text-xs">
+                    Reason: <strong>{order.cancel_request.reason || '—'}</strong>. Dispatch is alerted on the Dispatch Board to confirm.
+                  </p>
+                </>
+              )}
+            </div>
+            {canActOnOrder && (
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {order.cancel_request.side === 'dispatch' ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={confirmCancelMutation.isPending || declineCancelMutation.isPending}
+                      onClick={() => confirmCancelMutation.mutate()}
+                      className="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+                    >
+                      {confirmCancelMutation.isPending ? 'Cancelling…' : 'Confirm Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={confirmCancelMutation.isPending || declineCancelMutation.isPending}
+                      onClick={() => declineCancelMutation.mutate()}
+                      className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-ink-primary text-xs font-semibold hover:bg-surface disabled:opacity-50"
+                    >
+                      Keep Order
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={declineCancelMutation.isPending}
+                    onClick={() => declineCancelMutation.mutate()}
+                    className="px-3 py-1.5 rounded-md border border-amber-300 bg-white text-amber-950 text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    {declineCancelMutation.isPending ? 'Withdrawing…' : 'Withdraw Request'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {/* Oct 22, 2026: ask for a refund on an order that is already paid for (also shows where a request is). */}
         <RefundRequestSection order={order} user={user} />
         {['tracking_shared', 'dispatched'].includes(order.status) && (
@@ -1242,6 +1354,15 @@ const OrderDetailPage = () => {
               qc.invalidateQueries({ queryKey: ['order', id] });
               qc.invalidateQueries({ queryKey: ['orders'] });
             }}
+          />
+        )}
+        {cancelOrderOpen && (
+          <CancelOrderModal
+            order={order}
+            side="medrep"
+            onClose={() => setCancelOrderOpen(false)}
+            onSubmit={({ reason, needs_refund }) => requestCancelMutation.mutate({ reason, needs_refund })}
+            saving={requestCancelMutation.isPending}
           />
         )}
         {pendingConfirm && (

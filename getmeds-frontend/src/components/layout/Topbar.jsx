@@ -46,7 +46,7 @@ const Topbar = ({ onToggleSidebar }) => {
   // Until then, a button beside the bell says so (the click itself unlocks it).
   const [soundLocked, setSoundLocked] = useState(isAlertSoundLocked);
   useEffect(() => onAlertSoundLockChange(() => setSoundLocked(isAlertSoundLocked())), []);
-  const soundRole = ['medrep', 'team_lead', 'finance', 'management'].includes(String(user?.role || '').toLowerCase());
+  const soundRole = ['medrep', 'team_lead', 'finance', 'management', 'dispatch'].includes(String(user?.role || '').toLowerCase());
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   // Sep 5, 2026: the user identity block became a dropdown (Profile

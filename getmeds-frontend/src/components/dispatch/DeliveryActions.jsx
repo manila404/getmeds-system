@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Printer, CheckCircle2, AlertTriangle, PauseCircle, PlayCircle, Camera, Truck, Clipboard, Pencil } from 'lucide-react';
+import { Printer, CheckCircle2, AlertTriangle, PauseCircle, PlayCircle, Camera, Truck, Clipboard, Pencil, Ban } from 'lucide-react';
 import client from '../../api/client';
 import { formatPHT } from '../../utils/dateUtils';
 import { useAuth } from '../../hooks/useAuth';
@@ -208,7 +208,7 @@ export function useDeliveryActionFlags(order, handlers) {
  * Print + Confirm for one order, or the confirmation already recorded — and,
  * once confirmed, putting the tracking number on hold (Sep 15, 2026).
  */
-const DeliveryActions = ({ order, onConfirm, onHold, onAddTracking, onCater, onReleaseCater, onHoldOrder, onLiftHold, onFulfill, busy }) => {
+const DeliveryActions = ({ order, onConfirm, onHold, onAddTracking, onCater, onReleaseCater, onHoldOrder, onLiftHold, onCancelOrder, onConfirmCancel, onDeclineCancel, onFulfill, busy }) => {
   const {
     role, catered, cateredByMe, canCater, canRelease, dispatchHold, canHoldOrder, canLiftHold,
     confirmed, stale, canConfirm, hold, entered, canAddTracking, canHold
@@ -522,6 +522,43 @@ const DeliveryActions = ({ order, onConfirm, onHold, onAddTracking, onCater, onR
         >
           <PauseCircle className="w-3.5 h-3.5" />
           Hold order
+        </button>
+      )}
+      {!['completed', 'cancelled', 'deleted'].includes(order.status) && order.cancel_request?.side === 'medrep' && (
+        <>
+          {onConfirmCancel && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onConfirmCancel(order)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              Confirm Cancel
+            </button>
+          )}
+          {onDeclineCancel && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDeclineCancel(order)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-ink-primary hover:bg-surface disabled:opacity-50"
+            >
+              Keep Order
+            </button>
+          )}
+        </>
+      )}
+      {!['completed', 'cancelled', 'deleted'].includes(order.status) && !order.cancel_request && onCancelOrder && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onCancelOrder(order)}
+          title="Cancel order — alerts the MedRep to confirm"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-red-300 bg-white text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+        >
+          <Ban className="w-3.5 h-3.5" />
+          Cancel order
         </button>
       )}
       {canUploadProof && (

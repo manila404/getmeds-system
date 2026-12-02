@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query';
-import { FilePlus2, ShieldCheck, CalendarCheck2, PackageCheck, Printer, CheckCircle2, PauseCircle, PlayCircle, ChevronLeft, ChevronRight, AlertTriangle, Search, X } from 'lucide-react';
+import { FilePlus2, ShieldCheck, CalendarCheck2, PackageCheck, Printer, CheckCircle2, PauseCircle, PlayCircle, ChevronLeft, ChevronRight, AlertTriangle, Search, X, Ban } from 'lucide-react';
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { formatPHT } from '../../utils/dateUtils';
@@ -236,7 +236,8 @@ const IconButton = ({ icon: Icon, title, onClick, disabled, tone = 'default' }) 
   const TONES = {
     default: 'border-slate-300 bg-white text-ink-primary hover:bg-surface',
     primary: 'border-transparent bg-getmeds-blue text-white hover:bg-getmeds-blue-dark',
-    amber: 'border-amber-300 bg-white text-amber-900 hover:bg-amber-50'
+    amber: 'border-amber-300 bg-white text-amber-900 hover:bg-amber-50',
+    red: 'border-red-300 bg-white text-red-700 hover:bg-red-50'
   };
   return (
     <button
@@ -252,8 +253,64 @@ const IconButton = ({ icon: Icon, title, onClick, disabled, tone = 'default' }) 
   );
 };
 
+const CancelRequestBanner = ({ order, busy, onConfirmCancel, onDeclineCancel }) => {
+  const cr = order?.cancel_request;
+  if (!cr) return null;
+  if (cr.side === 'medrep') {
+    return (
+      <div className="mt-1.5 rounded-md border border-red-300 bg-red-100/80 px-2.5 py-2 text-xs text-red-950 space-y-1.5">
+        <p className="font-semibold flex items-center gap-1.5">
+          <AlertTriangle className="w-3.5 h-3.5 text-red-700 shrink-0" />
+          MedRep requested cancellation{cr.by ? ` (${cr.by})` : ''}
+        </p>
+        {cr.reason && <p className="text-[11px] text-red-900">{cr.reason}</p>}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onConfirmCancel && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onConfirmCancel(order)}
+              className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-semibold hover:bg-red-700 disabled:opacity-50"
+            >
+              Confirm Cancel
+            </button>
+          )}
+          {onDeclineCancel && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDeclineCancel(order)}
+              className="px-2.5 py-1 rounded border border-slate-300 bg-white text-ink-primary text-[11px] font-semibold hover:bg-surface disabled:opacity-50"
+            >
+              Keep Order
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
+      <span>
+        <span className="font-semibold">Cancel requested</span> — waiting on MedRep{cr.reason ? `: ${cr.reason}` : ''}
+      </span>
+      {onDeclineCancel && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => onDeclineCancel(order)}
+          className="px-2 py-0.5 rounded border border-amber-300 bg-white text-amber-900 font-semibold hover:bg-amber-100 disabled:opacity-50"
+        >
+          Withdraw
+        </button>
+      )}
+    </div>
+  );
+};
+
 const RecentDispatchPanel = ({
-  onConfirm, onHold, onAddTracking, onCater, onReleaseCater, onHoldOrder, onLiftHold, onFulfill = null, confirmingId, onOpen,
+  onConfirm, onHold, onAddTracking, onCater, onReleaseCater, onHoldOrder, onLiftHold,
+  onCancelOrder, onConfirmCancel, onDeclineCancel, onFulfill = null, confirmingId, onOpen,
   warehouse = '', period = ''
 }) => {
   const qc = useQueryClient();
@@ -384,35 +441,42 @@ const RecentDispatchPanel = ({
               // and Pharmacy still have to clear it); the label just says who has it.
               const { canCater, canRelease, cateredByMe } = deliveryActionFlags(o, user, { onCater, onReleaseCater });
               const busy = confirmingId === o.id;
+              const medrepCancel = o.cancel_request?.side === 'medrep';
               return (
-                <li key={o.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                  <Opener order={o} onOpen={onOpen}>
-                    <p className="text-sm font-mono font-semibold text-getmeds-blue">{o.getmeds_order_id}<WarehouseTag order={o} /></p>
-                    <p className="text-sm text-ink-primary font-medium truncate">{o.customer_name}</p>
-                    <SplitSoBadge order={o} />
-                    {o.catered && (
-                      <p className="text-[11px] text-ink-secondary mt-0.5" title={o.catered.at ? `Catering since ${formatPHT(o.catered.at, 'short-datetime')}` : undefined}>
-                        Catered by <span className="font-semibold text-ink-primary">{cateredByMe ? 'You' : o.catered.by}</span>
-                      </p>
-                    )}
-                  </Opener>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <div className="text-right">
-                      <p className="text-sm font-semibold text-ink-primary">{peso(o.total_amount)}</p>
-                      <p className="text-[11px] text-amber-800 font-semibold mt-0.5">Waiting {timeAgo(o.created_at)}</p>
+                <li key={o.id} className={`px-4 py-3 space-y-1.5 ${medrepCancel ? 'bg-red-50/90 border-l-4 border-l-red-600' : ''}`}>
+                  <div className="flex items-center justify-between gap-3">
+                    <Opener order={o} onOpen={onOpen}>
+                      <p className="text-sm font-mono font-semibold text-getmeds-blue">{o.getmeds_order_id}<WarehouseTag order={o} /></p>
+                      <p className="text-sm text-ink-primary font-medium truncate">{o.customer_name}</p>
+                      <SplitSoBadge order={o} />
+                      {o.catered && (
+                        <p className="text-[11px] text-ink-secondary mt-0.5" title={o.catered.at ? `Catering since ${formatPHT(o.catered.at, 'short-datetime')}` : undefined}>
+                          Catered by <span className="font-semibold text-ink-primary">{cateredByMe ? 'You' : o.catered.by}</span>
+                        </p>
+                      )}
+                    </Opener>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <div className="text-right">
+                        <p className="text-sm font-semibold text-ink-primary">{peso(o.total_amount)}</p>
+                        <p className="text-[11px] text-amber-800 font-semibold mt-0.5">Waiting {timeAgo(o.created_at)}</p>
+                      </div>
+                      {canCater && <IconButton icon={PackageCheck} title={o.catered ? `Take over from ${o.catered.by}` : 'Cater this order (it stays here until Finance confirms)'} onClick={() => onCater(o)} disabled={busy} />}
+                      {canRelease && <IconButton icon={X} title="Release it so anyone in Dispatch can cater it" onClick={() => onReleaseCater(o)} disabled={busy} tone="amber" />}
+                      {!o.cancel_request && onCancelOrder && (
+                        <IconButton icon={Ban} title="Cancel order (alerts MedRep to confirm)" onClick={() => onCancelOrder(o)} disabled={busy} tone="red" />
+                      )}
+                      <MoreInfoMenu
+                        title={o.getmeds_order_id}
+                        items={[
+                          { label: 'SO number', value: formatSoSummary(o) },
+                          { label: 'MedRep', value: o.medrep_name },
+                          { label: 'Prescription', value: o.rx_badge?.label },
+                          { label: 'Catered by', value: o.catered?.by }
+                        ]}
+                      />
                     </div>
-                    {canCater && <IconButton icon={PackageCheck} title={o.catered ? `Take over from ${o.catered.by}` : 'Cater this order (it stays here until Finance confirms)'} onClick={() => onCater(o)} disabled={busy} />}
-                    {canRelease && <IconButton icon={X} title="Release it so anyone in Dispatch can cater it" onClick={() => onReleaseCater(o)} disabled={busy} tone="amber" />}
-                    <MoreInfoMenu
-                      title={o.getmeds_order_id}
-                      items={[
-                        { label: 'SO number', value: formatSoSummary(o) },
-                        { label: 'MedRep', value: o.medrep_name },
-                        { label: 'Prescription', value: o.rx_badge?.label },
-                        { label: 'Catered by', value: o.catered?.by }
-                      ]}
-                    />
                   </div>
+                  <CancelRequestBanner order={o} busy={busy} onConfirmCancel={onConfirmCancel} onDeclineCancel={onDeclineCancel} />
                 </li>
               );
             })}
@@ -440,8 +504,9 @@ const RecentDispatchPanel = ({
               const { dispatchHold, canCater, canHoldOrder, canLiftHold } =
                 deliveryActionFlags(o, user, { onCater, onHoldOrder, onLiftHold });
               const busy = confirmingId === o.id;
+              const medrepCancel = o.cancel_request?.side === 'medrep';
               return (
-                <li key={o.id} className="px-4 py-3 space-y-1.5">
+                <li key={o.id} className={`px-4 py-3 space-y-1.5 ${medrepCancel ? 'bg-red-50/90 border-l-4 border-l-red-600' : ''}`}>
                   <div className="flex justify-between gap-3">
                     <Opener order={o} onOpen={onOpen}>
                       <p className="text-sm font-mono font-semibold text-getmeds-blue">
@@ -494,6 +559,15 @@ const RecentDispatchPanel = ({
                             )}
                           </>
                         )}
+                        {!o.cancel_request && onCancelOrder && (
+                          <IconButton
+                            icon={Ban}
+                            title="Cancel order (alerts MedRep to confirm)"
+                            onClick={() => onCancelOrder(o)}
+                            disabled={busy}
+                            tone="red"
+                          />
+                        )}
                         <MoreInfoMenu
                           title={o.getmeds_order_id}
                           items={[
@@ -509,6 +583,7 @@ const RecentDispatchPanel = ({
                       </div>
                     </div>
                   </div>
+                  <CancelRequestBanner order={o} busy={busy} onConfirmCancel={onConfirmCancel} onDeclineCancel={onDeclineCancel} />
                 </li>
               );
             })}
@@ -534,8 +609,9 @@ const RecentDispatchPanel = ({
               const { cateredByMe, canRelease, canCater: canTakeOver, canHoldOrder, canConfirm } =
                 deliveryActionFlags(o, user, { onCater, onReleaseCater, onHoldOrder, onConfirm });
               const busy = confirmingId === o.id;
+              const medrepCancel = o.cancel_request?.side === 'medrep';
               return (
-                <li key={o.id} className="px-4 py-3 space-y-2">
+                <li key={o.id} className={`px-4 py-3 space-y-2 ${medrepCancel ? 'bg-red-50/90 border-l-4 border-l-red-600' : ''}`}>
                   <div className="flex items-start justify-between gap-2">
                     <Opener order={o} onOpen={onOpen}>
                       <p className="text-sm font-mono font-semibold text-getmeds-blue flex flex-wrap items-center gap-1">
@@ -614,6 +690,15 @@ const RecentDispatchPanel = ({
                           tone="amber"
                         />
                       )}
+                      {!o.cancel_request && onCancelOrder && (
+                        <IconButton
+                          icon={Ban}
+                          title="Cancel order (alerts MedRep to confirm)"
+                          onClick={() => onCancelOrder(o)}
+                          disabled={busy}
+                          tone="red"
+                        />
+                      )}
                       <MoreInfoMenu
                         title={o.getmeds_order_id}
                         items={[
@@ -627,6 +712,7 @@ const RecentDispatchPanel = ({
                       />
                     </div>
                   </div>
+                  <CancelRequestBanner order={o} busy={busy} onConfirmCancel={onConfirmCancel} onDeclineCancel={onDeclineCancel} />
                 </li>
               );
             })}

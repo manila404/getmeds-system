@@ -14,6 +14,7 @@ import FilterDropdown from '../../components/dispatch/FilterDropdown';
 import DeliveryActions, { CONFIRMABLE_STATUSES, DISPATCH_PROOF_STATUSES } from '../../components/dispatch/DeliveryActions';
 import HoldTrackingModal from '../../components/dispatch/HoldTrackingModal';
 import HoldOrderModal from '../../components/dispatch/HoldOrderModal';
+import CancelOrderModal from '../../components/orders/CancelOrderModal';
 import { DISPATCH_WAREHOUSES } from '../../constants/dispatchWarehouses';
 import { normalizeEntityKey } from '../../utils/printSalesOrder';
 import StockAnnouncementsManager from '../../components/stock/StockAnnouncementsManager';
@@ -308,6 +309,28 @@ const DispatchQueuePage = () => {
     onError: recordError
   });
 
+  // Dec 2, 2026: Two-way cancel confirmation between Dispatch and MedRep.
+  const [cancelOrderFor, setCancelOrderFor] = useState(null);
+  const requestCancel = useMutation({
+    mutationFn: ({ id, reason, needs_refund }) =>
+      client.post(`/api/dispatch/orders/${id}/cancel-request`, { reason, needs_refund }).then((r) => r.data?.data),
+    onSuccess: (res) => {
+      setCancelOrderFor(null);
+      afterRecord(res);
+    },
+    onError: recordError
+  });
+  const confirmCancel = useMutation({
+    mutationFn: ({ id }) => client.post(`/api/dispatch/orders/${id}/cancel-confirm`).then((r) => r.data?.data),
+    onSuccess: afterRecord,
+    onError: recordError
+  });
+  const declineCancel = useMutation({
+    mutationFn: ({ id }) => client.post(`/api/dispatch/orders/${id}/cancel-decline`).then((r) => r.data?.data),
+    onSuccess: afterRecord,
+    onError: recordError
+  });
+
   // Sep 15, 2026: the receipt's footer acts on the order as it is NOW. `viewing`
   // is the row it was opened from, which can be minutes old — GM-20260915-0028
   // had moved to "tracking shared" and the footer still offered what its old
@@ -335,9 +358,12 @@ const DispatchQueuePage = () => {
   const pendingId = (m) => (m.isPending ? m.variables?.id : null);
   const confirmingId =
     pendingId(confirmDelivery) ?? pendingId(holdTracking) ?? pendingId(addTracking) ??
-    pendingId(caterOrder) ?? pendingId(releaseCater) ?? pendingId(holdOrder) ?? pendingId(liftHold);
+    pendingId(caterOrder) ?? pendingId(releaseCater) ?? pendingId(holdOrder) ?? pendingId(liftHold) ??
+    pendingId(requestCancel) ?? pendingId(confirmCancel) ?? pendingId(declineCancel);
   const onCater = (o) => caterOrder.mutate({ id: o.id });
   const onReleaseCater = (o) => releaseCater.mutate({ id: o.id });
+  const onConfirmCancel = (o) => confirmCancel.mutate({ id: o.id });
+  const onDeclineCancel = (o) => declineCancel.mutate({ id: o.id });
   const actionProps = (order) => ({
     order,
     onConfirm: setConfirmFor,
@@ -347,6 +373,9 @@ const DispatchQueuePage = () => {
     onReleaseCater,
     onHoldOrder: setHoldOrderFor,
     onLiftHold: (o) => liftHold.mutate({ id: o.id }),
+    onCancelOrder: setCancelOrderFor,
+    onConfirmCancel,
+    onDeclineCancel,
     ...(DR_WORKFLOW_UI ? { onFulfill: setFulfillOrder } : {}),
     busy: confirmingId === order.id
   });
@@ -399,6 +428,9 @@ const DispatchQueuePage = () => {
         onReleaseCater={onReleaseCater}
         onHoldOrder={setHoldOrderFor}
         onLiftHold={(o) => liftHold.mutate({ id: o.id })}
+        onCancelOrder={setCancelOrderFor}
+        onConfirmCancel={onConfirmCancel}
+        onDeclineCancel={onDeclineCancel}
         onFulfill={DR_WORKFLOW_UI ? setFulfillOrder : undefined}
         confirmingId={confirmingId}
         onOpen={setViewing}
@@ -444,6 +476,15 @@ const DispatchQueuePage = () => {
           onClose={() => setHoldOrderFor(null)}
           onSave={(reason) => holdOrder.mutate({ id: holdOrderFor.id, reason })}
           saving={holdOrder.isPending}
+        />
+      )}
+      {cancelOrderFor && (
+        <CancelOrderModal
+          order={cancelOrderFor}
+          side="dispatch"
+          onClose={() => setCancelOrderFor(null)}
+          onSubmit={({ reason, needs_refund }) => requestCancel.mutate({ id: cancelOrderFor.id, reason, needs_refund })}
+          saving={requestCancel.isPending}
         />
       )}
       {fulfillOrder && (

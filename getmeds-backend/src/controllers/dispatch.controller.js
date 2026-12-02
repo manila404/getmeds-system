@@ -15,6 +15,7 @@ const { rxSummaries, rxBadge, rxBlocks } = require('../services/prescriptionServ
 const { hasColumn } = require('../services/schemaColumns');
 const { classifyOrder, normalizeEntityKey } = require('../services/orderClassificationService');
 const zohoQuotaGuard = require('../services/zohoQuotaGuard');
+const cancelRequestService = require('../services/cancelRequestService');
 
 /**
  * Load line items, gl proof flags, and split Sales Orders in flat queries
@@ -155,14 +156,24 @@ const TRACKING_HOLD_JOIN = `
           FROM order_events dh
          WHERE dh.order_id = o.id AND dh.event_type IN ('DISPATCH_HOLD', 'DISPATCH_HOLD_LIFTED')
          ORDER BY dh.id DESC LIMIT 1
-      ) dh ON TRUE`;
+      ) dh ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT cr.event_type AS cancel_req_event, cr.actor_id AS cancel_req_by_id,
+               cr.actor_name AS cancel_req_by, cr.created_at AS cancel_req_at,
+               cr.notes AS cancel_req_notes, cr.metadata AS cancel_req_meta
+          FROM order_events cr
+         WHERE cr.order_id = o.id
+           AND cr.event_type IN ('DISPATCH_CANCEL_REQUESTED', 'MEDREP_CANCEL_REQUESTED', 'CANCEL_REQUEST_DECLINED', 'ORDER_CANCELLED')
+         ORDER BY cr.id DESC LIMIT 1
+      ) cr ON TRUE`;
 // Also carries who caters the order (services/dispatchCater.js) and
 // Dispatch's own hold on it (see holdOrder below) — Sep 15, 2026.
 const TRACKING_HOLD_COLUMNS =
   'th.tracking_hold_event, th.tracking_hold_by, th.tracking_hold_at, th.tracking_hold_meta, ' +
   'et.entered_tracking_by, et.entered_tracking_at, et.entered_tracking_meta, ' +
   'ce.cater_event, ce.cater_by_id, ce.cater_by, ce.cater_at, ' +
-  'dh.dispatch_hold_event, dh.dispatch_hold_by, dh.dispatch_hold_at, dh.dispatch_hold_meta';
+  'dh.dispatch_hold_event, dh.dispatch_hold_by, dh.dispatch_hold_at, dh.dispatch_hold_meta, ' +
+  'cr.cancel_req_event, cr.cancel_req_by_id, cr.cancel_req_by, cr.cancel_req_at, cr.cancel_req_notes, cr.cancel_req_meta';
 
 /**
  * Midnight today in the Philippines, as the UTC ISO string the timestamps are
@@ -206,11 +217,25 @@ function withConfirmation(row) {
     dispatch_hold_by: dispatchHoldBy,
     dispatch_hold_at: dispatchHoldAt,
     dispatch_hold_meta: dispatchHoldMeta,
+    cancel_req_event: cancelReqEvent,
+    cancel_req_by_id: cancelReqById,
+    cancel_req_by: cancelReqBy,
+    cancel_req_at: cancelReqAt,
+    cancel_req_notes: cancelReqNotes,
+    cancel_req_meta: cancelReqMeta,
     ...rest
   } = row;
   const confirmedAddress = parseJson(meta)?.delivery_address ?? null;
   const hold = parseJson(holdMeta) || {};
   const entered = parseJson(enteredMeta);
+  const cancelRequest = cancelRequestService.cancelRequestFromEvent(row.status, cancelReqEvent ? {
+    event_type: cancelReqEvent,
+    actor_id: cancelReqById,
+    actor_name: cancelReqBy,
+    created_at: cancelReqAt,
+    notes: cancelReqNotes,
+    metadata: cancelReqMeta,
+  } : null);
   return {
     // Sep 15, 2026: which of the three warehouses it belongs to, by division.
     warehouse: warehouseOf(row.division, row.intake_source),
@@ -219,6 +244,7 @@ function withConfirmation(row) {
       dispatchHoldEvent === 'DISPATCH_HOLD'
         ? { reason: parseJson(dispatchHoldMeta)?.reason || null, by: dispatchHoldBy, at: dispatchHoldAt }
         : null,
+    cancel_request: cancelRequest,
     // Sep 15, 2026: which Dispatch person caters it (services/dispatchCater.js).
     catered: caterEvent === 'DISPATCH_CATERED' ? { by: caterBy, by_id: caterById, at: caterAt } : null,
     // Sep 15, 2026: the tracking number Dispatch typed in (record-only — Zoho
@@ -535,7 +561,7 @@ exports.getRecent = async (req, res, next) => {
       : '';
     const searchParams = searchPattern ? Array(11).fill(searchPattern) : [];
     const confirmedActivityAt = 'COALESCE(dc.delivery_confirmed_at, dr.dispatched_at, o.updated_at)';
-    const confirmedOrdersWhere = `(
+    const confirmedOrdersWhere = `o.status NOT IN ('cancelled', 'deleted') AND (
       dc.delivery_confirmed_at IS NOT NULL
       OR (
         NOT (${importedSql('o')})
@@ -1475,4 +1501,165 @@ exports.getZohoQuotaUsage = async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+};
+
+/**
+ * Two-way cancel confirmation (Dispatch <-> MedRep).
+ *
+ * POST /api/dispatch/orders/:id/cancel-request { reason, needs_refund? }
+ *   Dispatch asks to cancel an active order; alerts the MedRep so they can
+ *   confirm or decline.
+ */
+exports.requestCancel = async (req, res, next) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'A reason is required to request cancellation.' } });
+    }
+    if (reason.length > 500) {
+      return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'The reason is too long (500 characters at most).' } });
+    }
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    if (cancelRequestService.TERMINAL_STATUSES.includes(order.status)) {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_TERMINAL', message: `Order is already "${order.status}".` } });
+    }
+
+    const existing = await cancelRequestService.latestCancelRequest(order);
+    if (existing?.side === 'dispatch') {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_REQUESTED', message: 'Cancellation was already requested by Dispatch and is waiting on the MedRep.' } });
+    }
+    if (existing?.side === 'medrep') {
+      return res.status(409).json({ success: false, error: { code: 'MEDREP_REQUESTED', message: 'MedRep already requested cancellation — confirm it directly instead.' } });
+    }
+
+    const needsRefund = req.body?.needs_refund === true;
+    const actor = await resolveActor(req.user, 'dispatch');
+    await logEvent({
+      orderId: order.id,
+      eventType: 'DISPATCH_CANCEL_REQUESTED',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      notes: `Dispatch requested cancellation: ${reason}`,
+      metadata: { reason, needs_refund: needsRefund, initiated_by: 'dispatch' },
+    });
+
+    await tellOrderPeople(
+      order,
+      `Dispatch (${actor.name}) requested to cancel ${order.getmeds_order_id}: ${reason}. Open the order to confirm or keep it active.`,
+      'DISPATCH_CANCEL_REQUESTED'
+    );
+
+    const cancel_request = await cancelRequestService.latestCancelRequest(order);
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        cancel_request,
+        message: `${order.getmeds_order_id}: cancellation request sent to MedRep for confirmation.`,
+      },
+    });
+  } catch (err) { next(err); }
+};
+
+/**
+ * POST /api/dispatch/orders/:id/cancel-confirm { reason?, needs_refund? }
+ *   Dispatch confirms a MedRep-initiated cancellation (or Admin/Management confirms).
+ */
+exports.confirmCancel = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    if (cancelRequestService.TERMINAL_STATUSES.includes(order.status)) {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_TERMINAL', message: `Order is already "${order.status}".` } });
+    }
+
+    const existing = await cancelRequestService.latestCancelRequest(order);
+    const role = String(req.user?.role || '').toLowerCase();
+    if (!existing && !['admin', 'management'].includes(role)) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'NO_CANCEL_REQUEST', message: 'No pending MedRep cancellation request on this order. Use Cancel Request first.' }
+      });
+    }
+    if (existing?.side === 'dispatch' && !['admin', 'management'].includes(role)) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'WAITING_MEDREP', message: 'Waiting for the MedRep to confirm Dispatch’s cancel request.' }
+      });
+    }
+
+    const reason = String(req.body?.reason || existing?.reason || 'Cancelled by Dispatch').trim();
+    const needsRefund = req.body?.needs_refund !== undefined ? req.body.needs_refund === true : Boolean(existing?.needs_refund);
+    const actor = await resolveActor(req.user, 'dispatch');
+
+    await cancelRequestService.executeCancelOrder({ order, actor, reason, needsRefund });
+
+    await tellOrderPeople(
+      order,
+      `Order ${order.getmeds_order_id} cancellation confirmed by Dispatch (${actor.name}): ${reason}.`,
+      'ORDER_CANCELLED'
+    );
+
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        status: 'cancelled',
+        cancel_request: null,
+        message: `${order.getmeds_order_id} is now cancelled.`,
+      },
+    });
+  } catch (err) { next(err); }
+};
+
+/**
+ * POST /api/dispatch/orders/:id/cancel-decline { reason? }
+ *   Dispatch declines a MedRep cancel request (or withdraws Dispatch's own request).
+ */
+exports.declineCancel = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+
+    const existing = await cancelRequestService.latestCancelRequest(order);
+    if (!existing) {
+      return res.status(409).json({ success: false, error: { code: 'NO_CANCEL_REQUEST', message: 'There is no pending cancel request on this order.' } });
+    }
+
+    const note = String(req.body?.reason || '').trim();
+    const actor = await resolveActor(req.user, 'dispatch');
+    const isWithdraw = existing.side === 'dispatch';
+    await logEvent({
+      orderId: order.id,
+      eventType: 'CANCEL_REQUEST_DECLINED',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      notes: isWithdraw
+        ? `Dispatch (${actor.name}) withdrew cancellation request.${note ? ` ${note}` : ''}`
+        : `Dispatch (${actor.name}) kept order active (declined cancellation).${note ? ` ${note}` : ''}`,
+      metadata: { declined_side: existing.side, reason: note || null },
+    });
+
+    await tellOrderPeople(
+      order,
+      isWithdraw
+        ? `Order ${order.getmeds_order_id}: Dispatch withdrew its cancel request — order remains active.`
+        : `Order ${order.getmeds_order_id}: Dispatch kept the order active and did not cancel it.${note ? ` (${note})` : ''}`,
+      'CANCEL_REQUEST_DECLINED'
+    );
+
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        cancel_request: null,
+        message: isWithdraw ? `${order.getmeds_order_id}: cancel request withdrawn.` : `${order.getmeds_order_id}: cancel request declined — order kept active.`,
+      },
+    });
+  } catch (err) { next(err); }
 };
