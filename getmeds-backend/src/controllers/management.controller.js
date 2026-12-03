@@ -1,5 +1,8 @@
 const db = require('../db/database');
 const { loadScope, scopeSql } = require('../services/orderScopeService');
+const { logEvent, resolveActor } = require('../services/auditService');
+const { classifyOrder } = require('../services/orderClassificationService');
+const { hasColumn } = require('../services/schemaColumns');
 // Sep 21, 2026: Team Lead's view of this same dashboard — person-scoped
 // (their assigned MedReps) rather than division-scoped. See
 // services/teamScopeService.js. Both branches feed the exact same
@@ -411,11 +414,13 @@ exports.getAllOrders = async (req, res, next) => {
     const whereClause = where.length ? 'WHERE ' + where.join(' AND ') : '';
 
     const rows = await db.prepare(`
-      SELECT o.*, c.name as customer_name, u.name as medrep_name,
+      SELECT o.*, c.name as customer_name, c.category as customer_category, u.name as medrep_name,
              -- Sep 15, 2026: the last time Management sent this order back,
              -- so the approval queue can say "Resubmitted — sent back by
              -- Veronica: Change source". See the mapping below.
              sb.sent_back_by, sb.sent_back_at, sb.sent_back_meta,
+             -- Dec 3, 2026: which Management user is currently catering this order.
+             mc.mgmt_cater_event, mc.mgmt_cater_by_id, mc.mgmt_cater_by, mc.mgmt_cater_at,
              -- Sep 10, 2026: the OWNER'S ROLE, so the table can tell "assigned
              -- to a rep" from "still sitting with the admin who ran the
              -- import". Both look like a name in medrep_name; only the role
@@ -445,21 +450,67 @@ exports.getAllOrders = async (req, res, next) => {
          WHERE e.order_id = o.id AND e.event_type = 'MANAGEMENT_SENT_BACK'
          ORDER BY e.id DESC LIMIT 1
       ) sb ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT m.event_type AS mgmt_cater_event, m.actor_id AS mgmt_cater_by_id,
+               m.actor_name AS mgmt_cater_by, m.created_at AS mgmt_cater_at
+          FROM order_events m
+         WHERE m.order_id = o.id AND m.event_type IN ('MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED')
+         ORDER BY m.id DESC LIMIT 1
+      ) mc ON TRUE
       ${whereClause}
-      ORDER BY o.created_at DESC
+      ORDER BY o.created_at DESC, o.id DESC
       LIMIT ? OFFSET ?
     `).all(...params, limit, offset);
 
+    // Batched classification lookup (zero N+1) for the current page of orders.
+    const pageIds = rows.map((r) => r.id).filter(Boolean);
+    const itemsByOrder = new Map();
+    const glProofByOrder = new Map();
+    if (pageIds.length) {
+      const prodHasCsp = await hasColumn('products', 'is_csp');
+      const itemRows = await db.prepare(`
+        SELECT oi.id, oi.order_id, oi.product_id, oi.invoicing_from,
+               p.name AS product_name${prodHasCsp ? ', p.is_csp' : ''}
+          FROM order_items oi
+          LEFT JOIN products p ON p.id = oi.product_id
+         WHERE oi.order_id = ANY(?)
+      `).all([pageIds]);
+      for (const it of itemRows) {
+        if (!itemsByOrder.has(it.order_id)) itemsByOrder.set(it.order_id, []);
+        itemsByOrder.get(it.order_id).push(it);
+      }
+      const glRows = await db.prepare(`
+        SELECT DISTINCT order_id FROM payment_proofs
+         WHERE order_id = ANY(?) AND LOWER(COALESCE(file_type, '')) = 'gl'
+      `).all([pageIds]);
+      for (const g of glRows) glProofByOrder.set(g.order_id, true);
+    }
+
     // A resubmission is an order waiting for approval AGAIN after a Send
     // Back. A draft that was sent back is not one yet — it has not come back.
-    const orders = rows.map(({ sent_back_by: by, sent_back_at: at, sent_back_meta: meta, ...o }) => {
+    const orders = rows.map(({
+      sent_back_by: by, sent_back_at: at, sent_back_meta: meta,
+      mgmt_cater_event: mcEv, mgmt_cater_by_id: mcById, mgmt_cater_by: mcBy, mgmt_cater_at: mcAt,
+      ...o
+    }) => {
       let reason = null;
       try {
         reason = JSON.parse(meta || '{}').reason || null;
       } catch {
         reason = null;
       }
-      return { ...o, resubmission: o.status === 'pending_management_approval' && by ? { by, at, reason } : null };
+      const classification = classifyOrder({
+        order: o,
+        customer: { category: o.customer_category },
+        items: itemsByOrder.get(o.id) || [],
+        paymentProofs: glProofByOrder.has(o.id) ? [{ file_type: 'gl' }] : []
+      });
+      return {
+        ...o,
+        resubmission: o.status === 'pending_management_approval' && by ? { by, at, reason } : null,
+        management_catered: mcEv === 'MANAGEMENT_CATERED' ? { by: mcBy, by_id: mcById, at: mcAt } : null,
+        classification
+      };
     });
 
     // The count has to join customers too now — the search clause filters on
@@ -485,6 +536,103 @@ exports.getAllOrders = async (req, res, next) => {
         orders,
         pagination: { total, total_amount, page, limit, pages: Math.max(1, Math.ceil(total / limit)) }
       }
+    });
+  } catch (err) { next(err); }
+};
+
+/**
+ * Dec 3, 2026: Management catering (a label, not a lock) so multiple managers
+ * (e.g. Zildjian & Kuya Mans) can see who is handling an order for approval or
+ * exception resolution without colliding on the same order.
+ */
+async function latestManagementCater(orderId) {
+  const row = await db.prepare(`
+    SELECT event_type, actor_id, actor_name, created_at
+      FROM order_events
+     WHERE order_id = ? AND event_type IN ('MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED')
+     ORDER BY id DESC LIMIT 1
+  `).get(orderId);
+  if (!row || row.event_type !== 'MANAGEMENT_CATERED') return null;
+  return { by: row.actor_name, by_id: row.actor_id, at: row.created_at };
+}
+
+/** POST /api/management/orders/:id/cater — claim or take over Management handling. */
+exports.caterOrder = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT id, getmeds_order_id, status FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    if (['completed', 'cancelled', 'deleted'].includes(order.status)) {
+      return res.status(409).json({ success: false, error: { code: 'ALREADY_TERMINAL', message: `Order is already "${order.status}".` } });
+    }
+
+    const actor = await resolveActor(req.user, 'management');
+    const current = await latestManagementCater(order.id);
+    if (current && String(current.by_id) === String(actor.id)) {
+      return res.json({
+        success: true,
+        data: { id: order.id, management_catered: current, message: `You are already catering ${order.getmeds_order_id}.` }
+      });
+    }
+
+    const tookOver = current ? current.by : null;
+    await logEvent({
+      orderId: order.id,
+      eventType: 'MANAGEMENT_CATERED',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      notes: tookOver
+        ? `Management catering taken over by ${actor.name} (was ${tookOver}).`
+        : `Management catering claimed by ${actor.name}.`,
+      metadata: tookOver ? { took_over_from: tookOver } : null
+    });
+
+    const management_catered = await latestManagementCater(order.id);
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        management_catered,
+        message: tookOver
+          ? `${order.getmeds_order_id}: you took over from ${tookOver}.`
+          : `${order.getmeds_order_id}: now catered by you.`
+      }
+    });
+  } catch (err) { next(err); }
+};
+
+/** POST /api/management/orders/:id/cater/release — release Management catering. */
+exports.releaseCaterOrder = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT id, getmeds_order_id, status FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+
+    const current = await latestManagementCater(order.id);
+    if (!current) {
+      return res.json({
+        success: true,
+        data: { id: order.id, management_catered: null, message: `${order.getmeds_order_id} is not currently catered by Management.` }
+      });
+    }
+
+    const actor = await resolveActor(req.user, 'management');
+    await logEvent({
+      orderId: order.id,
+      eventType: 'MANAGEMENT_RELEASED',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      notes: `Management catering released by ${actor.name}${String(current.by_id) !== String(actor.id) ? ` (was ${current.by})` : ''}.`,
+      metadata: { released_from: current.by }
+    });
+
+    res.json({
+      success: true,
+      data: { id: order.id, management_catered: null, message: `${order.getmeds_order_id}: released for any Management user.` }
     });
   } catch (err) { next(err); }
 };

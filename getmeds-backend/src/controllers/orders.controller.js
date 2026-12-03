@@ -763,12 +763,13 @@ exports.getAll = async (req, res, next) => {
 
     const whereClause = where.length ? 'WHERE ' + where.join(' AND ') : '';
 
-    const orders = await db.prepare(`
-      SELECT o.*, c.name as customer_name, c.type as customer_type_detail,
+    const rawOrders = await db.prepare(`
+      SELECT o.*, c.name as customer_name, c.type as customer_type_detail, c.category as customer_category,
              u.name as medrep_name,
              p.status as payment_status,
              r.name as raised_by_name,
-             d.status as dispatch_status, d.tracking_number, d.courier
+             d.status as dispatch_status, d.tracking_number, d.courier,
+             mc.mgmt_cater_event, mc.mgmt_cater_by_id, mc.mgmt_cater_by, mc.mgmt_cater_at
       FROM orders o
       LEFT JOIN customers c ON o.customer_id = c.id
       LEFT JOIN users u ON o.medrep_id = u.id
@@ -778,10 +779,24 @@ exports.getAll = async (req, res, next) => {
       LEFT JOIN users r ON o.raised_by_id = r.id
       LEFT JOIN payments p ON o.id = p.order_id
       LEFT JOIN dispatch_records d ON o.id = d.order_id
+      LEFT JOIN LATERAL (
+        SELECT m.event_type AS mgmt_cater_event, m.actor_id AS mgmt_cater_by_id,
+               m.actor_name AS mgmt_cater_by, m.created_at AS mgmt_cater_at
+          FROM order_events m
+         WHERE m.order_id = o.id AND m.event_type IN ('MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED')
+         ORDER BY m.id DESC LIMIT 1
+      ) mc ON TRUE
       ${whereClause}
-      ORDER BY o.created_at DESC
+      ORDER BY o.created_at DESC, o.id DESC
       LIMIT ? OFFSET ?
     `).all(...params, parseInt(limit), offset);
+    const orders = rawOrders.map(({
+      mgmt_cater_event: mcEv, mgmt_cater_by_id: mcById, mgmt_cater_by: mcBy, mgmt_cater_at: mcAt,
+      ...o
+    }) => ({
+      ...o,
+      management_catered: mcEv === 'MANAGEMENT_CATERED' ? { by: mcBy, by_id: mcById, at: mcAt } : null
+    }));
 
     // Joins customers as well now: the search clause filters on c.name, and a
     // count over `orders o` alone would fail the moment anyone typed a search.
@@ -1006,10 +1021,16 @@ exports.getById = async (req, res, next) => {
     // change nothing.
     const { rows: splits } = await getSplitsForOrder(order.id);
 
+    // Dec 3, 2026: which Management user is currently catering this order.
+    const lastMgmtCater = [...events].reverse().find((e) => ['MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'].includes(e.event_type));
+    const managementCatered = lastMgmtCater && lastMgmtCater.event_type === 'MANAGEMENT_CATERED'
+      ? { by: lastMgmtCater.actor_name, by_id: lastMgmtCater.actor_id, at: lastMgmtCater.created_at }
+      : null;
+
     res.json({
       success: true,
       data: {
-        order: { ...order, finance_hold: isFinHold, resubmittable, resume_to: resumeTo, entered_tracking: enteredTracking, sent_back: sentBackInfo, dispatch_hold: dispatchHold, cancel_request: await cancelRequestService.latestCancelRequest(order), rx: await rxStatusForOrder(order), refund_request: await refundRequestService.latestForOrder(order.id).catch(() => null) },
+        order: { ...order, finance_hold: isFinHold, resubmittable, resume_to: resumeTo, entered_tracking: enteredTracking, sent_back: sentBackInfo, dispatch_hold: dispatchHold, management_catered: managementCatered, cancel_request: await cancelRequestService.latestCancelRequest(order), rx: await rxStatusForOrder(order), refund_request: await refundRequestService.latestForOrder(order.id).catch(() => null) },
         items,
         payment,
         dispatch,

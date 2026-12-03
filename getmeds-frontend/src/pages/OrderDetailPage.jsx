@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare, Ban } from 'lucide-react';
+import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare, Ban, UserCheck, UserMinus } from 'lucide-react';
 import client from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 import { formatPHT } from '../utils/dateUtils';
@@ -42,6 +42,7 @@ import ConfirmChangesModal from '../components/orders/ConfirmChangesModal';
 import CompleteOrderModal from '../components/orders/CompleteOrderModal';
 import CancelHeldModal from '../components/orders/CancelHeldModal';
 import CancelOrderModal from '../components/orders/CancelOrderModal';
+import { ManagementCaterBadge } from '../components/management/OrderClassificationBadges';
 
 // Sep 7, 2026 (2): mirrors orders.controller.js's / OrderForm.jsx's exact
 // lists for the new "Edit Details" panel below — kept as a duplicate
@@ -182,6 +183,8 @@ const EVENT_LABELS = {
   DISPATCH_RELEASED: 'RELEASED BY DISPATCH',
   DISPATCH_HOLD: 'ON HOLD BY DISPATCH',
   DISPATCH_HOLD_LIFTED: 'DISPATCH HOLD LIFTED',
+  MANAGEMENT_CATERED: 'CATERED BY MANAGEMENT',
+  MANAGEMENT_RELEASED: 'MANAGEMENT CATERING RELEASED',
   DISPATCH_CANCEL_REQUESTED: 'DISPATCH REQUESTED CANCEL',
   MEDREP_CANCEL_REQUESTED: 'MEDREP REQUESTED CANCEL',
   CANCEL_REQUEST_DECLINED: 'CANCEL REQUEST DECLINED',
@@ -654,6 +657,25 @@ const OrderDetailPage = () => {
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not update cancel request')
   });
 
+  const mgmtCaterMutation = useMutation({
+    mutationFn: () => client.post(`/api/management/orders/${id}/cater`).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Order catered by you.');
+      qc.invalidateQueries({ queryKey: ['order', id] });
+      qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not cater this order')
+  });
+  const mgmtReleaseCaterMutation = useMutation({
+    mutationFn: () => client.post(`/api/management/orders/${id}/cater/release`).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Management catering released.');
+      qc.invalidateQueries({ queryKey: ['order', id] });
+      qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not release catering')
+  });
+
   // Oct 12, 2026: Management/Admin restore a cancelled draft (stock is back); a pending refund is closed.
   const restoreDraftMutation = useMutation({
     mutationFn: ({ reason }) => client.post(`/api/orders/${id}/restore-draft`, { reason }).then(r => r.data),
@@ -1064,7 +1086,10 @@ const OrderDetailPage = () => {
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div>
             <p className="text-xs font-mono text-ink-secondary mb-1">Getmeds Order ID</p>
-            <h1 className="text-2xl font-bold font-mono text-getmeds-blue">{order.getmeds_order_id}</h1>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl font-bold font-mono text-getmeds-blue">{order.getmeds_order_id}</h1>
+              <ManagementCaterBadge catered={order.management_catered} currentUserId={user?.id} />
+            </div>
             <p className="text-sm text-ink-secondary mt-1">
               {order.customer_name} · <span className={`capitalize px-2 py-0.5 rounded text-xs font-medium ${order.customer_type === 'credit' ? 'bg-getmeds-blue/10 text-getmeds-blue-dark' : 'bg-state-warning-light text-amber-900 border border-state-warning/30'}`}>{order.customer_type}</span>
             </p>
@@ -1921,6 +1946,26 @@ const OrderDetailPage = () => {
         {/* Management actions */}
         {['management', 'admin'].includes(user?.role) && !['completed', 'cancelled', 'deleted'].includes(order.status) && (
           <div className="mt-4 pt-4 border-t border-gray-100 flex flex-wrap gap-2">
+            {order.management_catered && String(order.management_catered.by_id) === String(user?.id) ? (
+              <button
+                type="button"
+                disabled={mgmtReleaseCaterMutation.isPending}
+                onClick={() => mgmtReleaseCaterMutation.mutate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-slate-300 text-ink-secondary rounded hover:bg-surface disabled:opacity-50"
+              >
+                <UserMinus className="w-3.5 h-3.5" /> Release catering
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={mgmtCaterMutation.isPending}
+                onClick={() => mgmtCaterMutation.mutate()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-indigo-300 text-indigo-900 bg-indigo-50/40 rounded hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <UserCheck className="w-3.5 h-3.5" />
+                {order.management_catered ? `Take over from ${order.management_catered.by}` : 'Cater (Management)'}
+              </button>
+            )}
             {['on_hold', 'exception'].includes(order.status) && (
               <button
                 onClick={() => setResumeOpen(true)}

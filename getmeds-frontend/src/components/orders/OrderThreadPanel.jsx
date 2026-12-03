@@ -39,7 +39,7 @@ const KINDS = {
   resolved: ['ORDER_RESUMED', 'FINANCE_VERIFIED', 'DISPATCH_HOLD_LIFTED', 'TRACKING_HOLD_RELEASED', 'MANAGEMENT_APPROVED', 'RX_VERIFIED', 'CANCEL_REQUEST_DECLINED'],
   dispatch: ['DISPATCH_CATERED', 'DELIVERY_CONFIRMED', 'DISPATCH_TRACKING_ADDED', 'DISPATCH_PROOF_UPLOADED', 'ZOHO_DISPATCHED', 'DR_ISSUED'],
   file: ['ATTACHMENT_UPLOADED', 'PAYMENT_PROOF_UPLOADED', 'RX_UPLOADED'],
-  update: ['ORDER_DETAILS_EDITED'],
+  update: ['ORDER_DETAILS_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
 };
 const KIND_OF = Object.fromEntries(Object.entries(KINDS).flatMap(([k, types]) => types.map((t) => [t, k])));
 
@@ -77,6 +77,8 @@ const TITLES = {
   PAYMENT_PROOF_UPLOADED: 'Proof of payment added',
   RX_UPLOADED: 'Prescription added',
   ORDER_DETAILS_EDITED: 'Details updated',
+  MANAGEMENT_CATERED: 'Management catering claimed',
+  MANAGEMENT_RELEASED: 'Management catering released',
 };
 
 // Nov 27, 2026 (2): the trail's notes start with automatic wording ("Rejected

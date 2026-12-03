@@ -9,17 +9,40 @@ import {
   Eye, 
   CheckCircle, 
   ArrowRight,
-  Filter
+  Filter,
+  UserCheck,
+  UserMinus
 } from 'lucide-react';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 import client from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
 import OrderStatusBadge from '../../components/ui/OrderStatusBadge';
 import ResumeOrderModal from '../../components/orders/ResumeOrderModal';
+import { OrderClassificationBadges, ManagementCaterBadge } from '../../components/management/OrderClassificationBadges';
 
 const ExceptionHubPage = () => {
   const qc = useQueryClient();
+  const { user } = useAuth();
   const [selectedOrder, setSelectedOrder] = useState(null);
+
+  const caterMutation = useMutation({
+    mutationFn: ({ id }) => client.post(`/api/management/orders/${id}/cater`).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Order catered by you.');
+      qc.invalidateQueries({ queryKey: ['exception-orders'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not cater this order')
+  });
+
+  const releaseCaterMutation = useMutation({
+    mutationFn: ({ id }) => client.post(`/api/management/orders/${id}/cater/release`).then(r => r.data),
+    onSuccess: (res) => {
+      toast.success(res?.data?.message || 'Catering released.');
+      qc.invalidateQueries({ queryKey: ['exception-orders'] });
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not release this order')
+  });
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ['exception-orders'],
@@ -142,14 +165,23 @@ const ExceptionHubPage = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
-              {exceptionOrders.map(order => (
+              {exceptionOrders.map(order => {
+                const mc = order.management_catered;
+                const cateredByMe = Boolean(mc) && String(mc.by_id) === String(user?.id);
+                const caterBusy = (caterMutation.isPending && caterMutation.variables?.id === order.id) ||
+                  (releaseCaterMutation.isPending && releaseCaterMutation.variables?.id === order.id);
+                return (
                 <tr key={order.id} className="hover:bg-surface transition-colors">
                   <td className="px-4 py-3 text-xs font-mono font-bold text-getmeds-blue">
-                    {order.getmeds_order_id}
+                    <div className="flex flex-col items-start gap-1">
+                      <Link to={`/orders/${order.id}`} className="hover:underline">{order.getmeds_order_id}</Link>
+                      <ManagementCaterBadge catered={mc} currentUserId={user?.id} compact />
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <p className="text-sm font-semibold text-ink-primary">{order.customer_name}</p>
                     <p className="text-xs text-ink-secondary capitalize">{order.customer_type} Account</p>
+                    <OrderClassificationBadges order={order} compact />
                   </td>
                   <td className="px-4 py-3 text-xs text-ink-secondary">{order.medrep_name}</td>
                   <td className="px-4 py-3">
@@ -169,6 +201,29 @@ const ExceptionHubPage = () => {
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-2">
+                      {order.status !== 'cancelled' && ['management', 'admin'].includes(user?.role) && (
+                        cateredByMe ? (
+                          <button
+                            type="button"
+                            disabled={caterBusy}
+                            onClick={() => releaseCaterMutation.mutate({ id: order.id })}
+                            className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 bg-white text-ink-secondary rounded text-xs font-semibold hover:bg-surface disabled:opacity-50"
+                            title="Release Management catering"
+                          >
+                            <UserMinus className="w-3.5 h-3.5" /> Release
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={caterBusy}
+                            onClick={() => caterMutation.mutate({ id: order.id })}
+                            className="inline-flex items-center gap-1 px-2 py-1 border border-slate-300 bg-white text-ink-primary rounded text-xs font-semibold hover:bg-surface disabled:opacity-50"
+                            title={mc ? `Take over from ${mc.by}` : 'Tag this order as catered by you'}
+                          >
+                            <UserCheck className="w-3.5 h-3.5" /> {mc ? 'Take over' : 'Cater'}
+                          </button>
+                        )
+                      )}
                       {order.status !== 'cancelled' && (
                         <button
                           onClick={() => setSelectedOrder(order)}
@@ -187,7 +242,8 @@ const ExceptionHubPage = () => {
                     </div>
                   </td>
                 </tr>
-              ))}
+              );
+              })}
             </tbody>
           </table>
         )}

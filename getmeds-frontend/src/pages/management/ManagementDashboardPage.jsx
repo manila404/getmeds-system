@@ -20,6 +20,7 @@ import ActionNeededStrip, { ActionNeededSkeleton } from '../../components/dashbo
 import ZohoSyncStatus from '../../components/dashboard/ZohoSyncStatus';
 import RecentActivity from '../../components/dashboard/RecentActivity';
 import MyKpiPanel from '../../components/dashboard/MyKpiPanel';
+import { OrderClassificationBadges, ManagementCaterBadge } from '../../components/management/OrderClassificationBadges';
 
 /**
  * Sep 24, 2026: the Management/Admin dashboard, restructured.
@@ -590,14 +591,20 @@ const ManagementDashboardPage = () => {
                             It replaced a separate "View" column, which crowded
                             the right edge of the table. */}
                         <td className="px-4 py-3 text-sm font-mono font-semibold whitespace-nowrap">
-                          <Link
-                            to={`/orders/${order.id}`}
-                            className="text-getmeds-blue hover:text-getmeds-blue-dark hover:underline focus:outline-none focus-visible:underline"
-                          >
-                            {order.getmeds_order_id}
-                          </Link>
+                          <div className="flex flex-col items-start gap-1">
+                            <Link
+                              to={`/orders/${order.id}`}
+                              className="text-getmeds-blue hover:text-getmeds-blue-dark hover:underline focus:outline-none focus-visible:underline"
+                            >
+                              {order.getmeds_order_id}
+                            </Link>
+                            <ManagementCaterBadge catered={order.management_catered} currentUserId={user?.id} compact />
+                          </div>
                         </td>
-                        <td className="px-4 py-3 text-sm font-medium text-ink-primary max-w-[10rem] min-[1500px]:max-w-[14rem] truncate" title={order.customer_name}>{order.customer_name}</td>
+                        <td className="px-4 py-3 text-sm font-medium text-ink-primary max-w-[12rem] min-[1500px]:max-w-[16rem]">
+                          <p className="truncate" title={order.customer_name}>{order.customer_name}</p>
+                          <OrderClassificationBadges order={order} compact />
+                        </td>
                         <td className="hidden min-[1900px]:table-cell px-4 py-3 text-sm text-ink-secondary whitespace-nowrap">{salespersonOf(order)}</td>
                         <td className="px-4 py-3 text-sm text-ink-secondary whitespace-nowrap">{assignedTo(order)}</td>
                         <td className="px-4 py-3 whitespace-nowrap"><OrderStatusBadge status={order.status} /></td>
