@@ -1690,6 +1690,20 @@ CREATE TABLE IF NOT EXISTS ma_route_steps (
   UNIQUE (department, step_order),
   CHECK (kind = 'team_lead' OR (approver_name IS NOT NULL AND approver_email IS NOT NULL))
 );
+-- Dec 4, 2026: 'head' = the requester's Head, from the team structure (services/maApprovalChain.js).
+ALTER TABLE ma_route_steps DROP CONSTRAINT IF EXISTS ma_route_steps_kind_check;
+ALTER TABLE ma_route_steps DROP CONSTRAINT IF EXISTS ma_route_steps_check;
+ALTER TABLE ma_route_steps ADD CONSTRAINT ma_route_steps_kind_check CHECK (kind IN ('team_lead', 'head', 'fixed'));
+ALTER TABLE ma_route_steps ADD CONSTRAINT ma_route_steps_check
+  CHECK (kind IN ('team_lead', 'head') OR (approver_name IS NOT NULL AND approver_email IS NOT NULL));
+-- Dec 4, 2026: which sub-division (team structure) a Zoho Department belongs to, where Admin changed
+-- the automatic name match. channel_id NULL = "no sub-division". No row = matched by name.
+CREATE TABLE IF NOT EXISTS ma_department_channels (
+  department TEXT PRIMARY KEY,
+  channel_id INTEGER REFERENCES sales_channels(id) ON DELETE SET NULL,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT DEFAULT iso_now()
+);
 
 -- ─── Error log ── Dec 4, 2026 ─────────────────────────────────────────────────
 -- services/errorLogService.js. Any unexpected error (HTTP 500+) is saved here under a short reference

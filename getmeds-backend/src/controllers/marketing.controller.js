@@ -27,7 +27,7 @@ const body = (req) => req.body || {};
 const id = (req) => Number(req.params.id);
 
 // Logged in
-exports.options = wrap(() => svc.formOptions());
+exports.options = wrap((req) => svc.formOptions(req.user));
 exports.financeOptions = wrap(() => svc.financeOptions());
 exports.team = wrap((req) => svc.teamOptions(req.user));
 // Dec 4, 2026: ROMI. Live preview while filling the form (same arithmetic as everywhere else), and
@@ -59,6 +59,10 @@ exports.postAdvance = wrap((req) => svc.postAdvance(req.user, id(req), body(req)
 exports.postLiquidation = wrap((req) => svc.postLiquidation(req.user, id(req), body(req)));
 exports.getRoutes = wrap(() => svc.getRoutes());
 exports.setRoute = wrap((req) => svc.setRoute(req.user, body(req).department, body(req).steps));
+// Dec 4, 2026: department → sub-division match, a preview of who approves, and people to preview with.
+exports.setDepartmentMap = wrap((req) => svc.setDepartmentMap(req.user, body(req).department, body(req).sub_division_id));
+exports.previewRoute = wrap((req) => svc.previewRoute(req.query.department, req.query.user_id));
+exports.routePeople = wrap(() => svc.routePeople());
 
 // The emailed link — no login; the token is the credential.
 exports.approvalView = wrap((req) => svc.approvalView(req.params.token));

@@ -25,6 +25,9 @@ router.post('/romi-preview', requireRole(...ALL), c.romiPreview);
 router.get('/finance-options', requireRole('finance', 'admin'), c.financeOptions);
 router.get('/routes', requireRole('admin'), c.getRoutes);
 router.put('/routes', requireRole('admin'), c.setRoute);
+router.put('/routes/department-map', requireRole('admin'), c.setDepartmentMap);
+router.get('/routes/preview', requireRole('admin'), c.previewRoute);
+router.get('/routes/people', requireRole('admin'), c.routePeople);
 
 router.get('/waiting-count', requireRole(...ANY), c.waitingCount);
 router.get('/', requireRole(...ANY), c.list);

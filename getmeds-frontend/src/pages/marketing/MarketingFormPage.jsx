@@ -144,11 +144,20 @@ const MarketingFormPage = () => {
   }, [editing, loaded, existing, opts]);
   const set = (k) => (e) => setF((s) => ({ ...s, [k]: e.target.value }));
 
+  // Dec 4, 2026: a new form starts on the department of the requester's own sub-division (team
+  // structure). Applied once, before unfinished-entry saving starts, so an untouched form is not kept.
+  const [suggestApplied, setSuggestApplied] = useState(false);
+  useEffect(() => {
+    if (editing || suggestApplied || !opts) return;
+    if (opts.suggested_department) setF((s) => (s.department ? s : { ...s, department: opts.suggested_department }));
+    setSuggestApplied(true);
+  }, [editing, suggestApplied, opts]);
+
   // Dec 4, 2026: unfinished entries are kept in this browser for a few hours (hooks/useFormDraft.js).
   const draft = useFormDraft(editing ? `ma-form:edit:${editId}` : 'ma-form:new',
     { f, types, other, roi, included, returnsPct, resubmitNote },
     {
-      enabled: !editing || loaded,
+      enabled: editing ? loaded : suggestApplied,
       note: 'Attached files and receipts are not kept; add them again.',
       onRestore: (d) => {
         if (d.f) setF((s) => ({ ...s, ...d.f }));

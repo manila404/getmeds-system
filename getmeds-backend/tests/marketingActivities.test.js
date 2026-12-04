@@ -766,6 +766,83 @@ describe('Marketing Activities', () => {
     expect(up.body.data.history.some((h) => h.action === 'receipt_received')).toBe(true);
   });
 
+  it('approval chain from the team structure: Team Lead and Head filled in per requester, department mapping, preview', async () => {
+    const mk = async (name, email, role) => (await db.prepare(
+      "INSERT INTO users (name, email, password_hash, role, approval_status) VALUES (?, ?, 'x', ?, 'approved')").run(name, email, role)).lastInsertRowid;
+    const headId = await mk('Javed Head', 'javed.ma@getmeds.ph', 'management');
+    const leadId = await mk('Honey Lead', 'honey.ma@getmeds.ph', 'team_lead');
+    const mariaId = (await db.prepare("SELECT id FROM users WHERE email = 'medrep2@getmeds.ph'").get()).id;
+    const ch = (await db.prepare("INSERT INTO sales_channels (name, head_name, head_user_id, sort_order) VALUES ('RX · STC', 'Javed', ?, 900)").run(headId)).lastInsertRowid;
+    const mg = (await db.prepare("INSERT INTO sales_managers (channel_id, name, user_id, sort_order) VALUES (?, 'Honey', ?, 1)").run(ch, leadId)).lastInsertRowid;
+    await db.prepare("INSERT INTO sales_territories (manager_id, zoho_salesperson, sort_order) VALUES (?, 'STC | MARIA TEST', 1)").run(mg);
+    await db.prepare("INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, 'STC | MARIA TEST', 1)").run(mariaId);
+    // Routes of single departments from earlier tests would win over the default route used here.
+    const ownRoutes = await db.prepare("SELECT department, step_order, label, kind, approver_name, approver_email FROM ma_route_steps WHERE department <> '*'").all();
+    await db.prepare("DELETE FROM ma_route_steps WHERE department <> '*'").run();
+    try {
+      // The default route uses the two automatic steps, then a set final approver.
+      const put = await request(app).put('/api/marketing/routes').set(auth(admin)).send({ department: '*', steps: [
+        { kind: 'team_lead', label: 'DSM / Team Lead' }, { kind: 'head', label: 'Head' },
+        { kind: 'fixed', label: 'Final approval', approver_name: 'Naresh', approver_email: 'naresh@example.com' }] });
+      expect(put.status).toBe(200);
+      expect(put.body.data.department_map.STC).toMatchObject({ label: 'STC', head_name: 'Javed Head', auto: true });
+      expect(put.body.data.department_map['MODERN TRADE'].auto).toBe(true);
+
+      // 1. A salesperson in the structure: their Team Lead (from the territory) → their Head → final.
+      const maria = await file({ ...FORM, department: 'STC' }, medrep2);
+      expect(maria.status).toBe(200);
+      const ms = maria.body.data.steps.map((x) => [x.label, x.approver_name, x.status]);
+      expect(ms).toEqual([['DSM / Team Lead', 'Honey Lead', 'pending'], ['Head', 'Javed Head', 'waiting'], ['Final approval', 'Naresh', 'waiting']]);
+      // Her form starts on the department of her own sub-division.
+      expect((await request(app).get('/api/marketing/options').set(auth(medrep2))).body.data.suggested_department).toBe('STC');
+
+      // 2. Not in the structure: Team Lead from the account, Head from the department's sub-division.
+      const juan = await file({ ...FORM, department: 'STC' });
+      expect(juan.body.data.steps.map((x) => x.approver_name)).toEqual(['Julius Abucay', 'Javed Head', 'Naresh']);
+      // A department with no sub-division and no placement: the Head step is skipped, with the reason.
+      const other = await file({ ...FORM, department: 'Finance' });
+      const headStep = other.body.data.steps.find((x) => x.label === 'Head');
+      expect(headStep.status).toBe('skipped');
+      expect(headStep.skip_reason).toMatch(/not matched to a sub-division/);
+
+      // 3. Admin changes the match: Finance → RX · STC; then back to automatic.
+      const map = await request(app).put('/api/marketing/routes/department-map').set(auth(admin)).send({ department: 'Finance', sub_division_id: ch });
+      expect(map.status).toBe(200);
+      expect(map.body.data.department_map.Finance).toMatchObject({ label: 'STC', auto: false });
+      expect((await file({ ...FORM, department: 'Finance' })).body.data.steps.find((x) => x.label === 'Head').approver_name).toBe('Javed Head');
+      expect((await request(app).put('/api/marketing/routes/department-map').set(auth(medrep)).send({ department: 'Finance', sub_division_id: ch })).status).toBe(403);
+      await request(app).put('/api/marketing/routes/department-map').set(auth(admin)).send({ department: 'Finance', sub_division_id: 'auto' });
+
+      // 4. Preview: the same chain, with where each name came from.
+      const pv = await request(app).get(`/api/marketing/routes/preview?department=STC&user_id=${mariaId}`).set(auth(admin));
+      expect(pv.status).toBe(200);
+      expect(pv.body.data.placed_in).toEqual({ sub_division: 'STC', as: 'salesperson' });
+      expect(pv.body.data.steps[0]).toMatchObject({ name: 'Honey Lead', source: 'Team Lead in STC' });
+      expect(pv.body.data.steps[1]).toMatchObject({ name: 'Javed Head', source: 'Head of STC' });
+      // The Team Lead filing: no Team Lead above them, so that step is skipped; the Head is theirs.
+      const pvLead = await request(app).get(`/api/marketing/routes/preview?department=STC&user_id=${leadId}`).set(auth(admin));
+      expect(pvLead.body.data.steps[0].skip).toBeTruthy();
+      expect(pvLead.body.data.steps[1].name).toBe('Javed Head');
+      // The Head filing: their own Head step is skipped.
+      const pvHead = await request(app).get(`/api/marketing/routes/preview?department=STC&user_id=${headId}`).set(auth(admin));
+      expect(pvHead.body.data.steps[1].skip).toBe("The requester's own step.");
+      expect((await request(app).get('/api/marketing/routes/people').set(auth(admin))).body.data.length).toBeGreaterThan(0);
+    } finally {
+      await db.prepare("DELETE FROM user_salespersons WHERE salesperson = 'STC | MARIA TEST'").run();
+      await db.prepare('DELETE FROM sales_territories WHERE manager_id = ?').run(mg);
+      await db.prepare('DELETE FROM sales_managers WHERE id = ?').run(mg);
+      await db.prepare('DELETE FROM ma_department_channels').run();
+      await db.prepare('DELETE FROM ma_requests').run();
+      await db.prepare('DELETE FROM sales_channels WHERE id = ?').run(ch);
+      await db.prepare('DELETE FROM notifications WHERE recipient_id IN (?, ?)').run(headId, leadId);
+      for (const r of ownRoutes) {
+        await db.prepare('INSERT INTO ma_route_steps (department, step_order, label, kind, approver_name, approver_email) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(r.department, r.step_order, r.label, r.kind, r.approver_name, r.approver_email);
+      }
+      await db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(headId, leadId);
+    }
+  });
+
   it('the Zoho write lock allows the two journal writes and nothing else new', () => {
     expect(() => assertZohoCallAllowed('POST', '/journals')).not.toThrow();
     expect(() => assertZohoCallAllowed('POST', '/journals/123/attachment')).not.toThrow();

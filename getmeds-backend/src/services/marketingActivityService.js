@@ -42,6 +42,7 @@ const { getBooks } = require('../integrations/zoho/booksClient');
 const { isDryRunMode } = require('./zohoTestFlags');
 const notifications = require('./notificationService');
 const romi = require('./romi');
+const chain = require('./maApprovalChain');
 const sendMail = (m) => notifications.sendMail(m); // through the module, so tests can watch it
 
 const isEnabled = () => String(process.env.GETMEDS_MARKETING_ACTIVITIES || '').toLowerCase() === 'true';
@@ -120,11 +121,16 @@ async function accounts({ fresh = false } = {}) {
 
 function _clearCaches() { _fieldsCache = null; _accountsCache = null; }
 
-async function formOptions() {
+async function formOptions(user) {
   const f = await journalFields();
+  // Dec 4, 2026: the department matched to the requester's own sub-division, to start the form with.
+  let suggested = null;
+  try { if (user) suggested = await chain.suggestedDepartment(user.id, f.departments); } catch (err) {
+    console.warn(`[MA] Could not suggest a department: ${err.message}`);
+  }
   return {
     departments: f.departments, activity_types: C.ACTIVITY_TYPES, notes_max: C.NOTES_MAX, source: f.source,
-    request_types: C.REQUEST_TYPES, bank_names: C.BANK_NAMES
+    request_types: C.REQUEST_TYPES, bank_names: C.BANK_NAMES, suggested_department: suggested
   };
 }
 
@@ -824,7 +830,52 @@ async function getRoutes() {
   const routes = {};
   for (const r of rows) (routes[r.department] = routes[r.department] || []).push(r);
   const f = await journalFields();
-  return { routes, departments: f.departments, default_key: C.DEFAULT_ROUTE };
+  // Dec 4, 2026: the team structure, for the department → sub-division match and the Head step.
+  const chans = await chain.channels();
+  return {
+    routes, departments: f.departments, default_key: C.DEFAULT_ROUTE,
+    sub_divisions: chans.map((c) => ({ id: c.id, label: c.label, head_name: c.head ? c.head.name : c.head_name, head_has_account: Boolean(c.head) })),
+    department_map: await chain.departmentMap(f.departments, chans)
+  };
+}
+
+/** Admin: which sub-division a department belongs to ('auto' = match by name, null = none). */
+async function setDepartmentMap(user, department, channelId) {
+  const f = await journalFields();
+  const dept = str(department, 100);
+  if (!f.departments.includes(dept)) fail(400, 'VALIDATION_ERROR', 'Choose a department from the list.');
+  const problem = await chain.setDepartmentChannel(dept, channelId === undefined ? 'auto' : channelId, user.id);
+  if (problem && problem.error) fail(400, 'VALIDATION_ERROR', problem.error);
+  return getRoutes();
+}
+
+/** Admin: who would approve a request from this person for this department, with the reasons. */
+async function previewRoute(department, userId) {
+  const f = await journalFields();
+  const dept = department === C.DEFAULT_ROUTE || !department ? f.departments[0] : str(department, 100);
+  const u = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(Number(userId));
+  if (!u) fail(404, 'NOT_FOUND', 'That person was not found.');
+  const chans = await chain.channels();
+  const place = await chain.placement(u.id, chans);
+  let steps = [];
+  let problem = null;
+  try { steps = await buildSteps(u, dept); } catch (err) {
+    if (err instanceof MaError) problem = err.message; else throw err;
+  }
+  return {
+    requester: { id: u.id, name: u.name, role: u.role },
+    department: dept,
+    placed_in: place ? { sub_division: place.channel.label, as: place.as } : null,
+    steps: steps.map((s) => ({ label: s.label, name: s.name, email: s.email, skip: s.skip, source: s.source || null })),
+    problem
+  };
+}
+
+/** Admin: people to preview with (active accounts that can file). */
+async function routePeople() {
+  return db.prepare(
+    "SELECT id, name, role FROM users WHERE is_active = 1 AND role IN ('medrep', 'team_lead', 'management', 'admin') ORDER BY name"
+  ).all();
 }
 
 async function setRoute(user, department, steps) {
@@ -833,8 +884,8 @@ async function setRoute(user, department, steps) {
   if (!Array.isArray(steps)) fail(400, 'VALIDATION_ERROR', 'Steps must be a list.');
   if (steps.length > 8) fail(400, 'VALIDATION_ERROR', 'At most 8 approval steps.');
   const clean = steps.map((s, i) => {
-    const kind = s.kind === 'team_lead' ? 'team_lead' : 'fixed';
-    const label = str(s.label, 80) || (kind === 'team_lead' ? 'DSM / Team Lead' : `Approver ${i + 1}`);
+    const kind = s.kind === 'team_lead' || s.kind === 'head' ? s.kind : 'fixed';
+    const label = str(s.label, 80) || (kind === 'team_lead' ? 'DSM / Team Lead' : kind === 'head' ? 'Head' : `Approver ${i + 1}`);
     const name = kind === 'fixed' ? str(s.approver_name, 120) : null;
     const email = kind === 'fixed' ? lower(s.approver_email) : null;
     if (kind === 'fixed' && !name) fail(400, 'VALIDATION_ERROR', `Step ${i + 1}: the approver's name is required.`);
@@ -860,21 +911,36 @@ async function buildSteps(requester, department) {
   }
   const seen = new Set([lower(requester.email)]);
   const out = [];
+  // Dec 4, 2026: Team Lead and Head come from the team structure (services/maApprovalChain.js).
+  let chans = null;
+  let place;
+  const structure = async () => {
+    if (chans === null) {
+      try { chans = await chain.channels(); place = await chain.placement(requester.id, chans); } catch (err) {
+        console.warn(`[MA] Team structure unreadable, auto steps fall back: ${err.message}`);
+        chans = []; place = null;
+      }
+    }
+  };
   for (const r of route) {
     let name = r.approver_name;
     let email = r.approver_email;
     let skip = null;
+    let source = null;
     if (r.kind === 'team_lead') {
-      const tl = await db.prepare(
-        'SELECT tl.name, tl.email FROM users u JOIN users tl ON tl.id = u.team_lead_id WHERE u.id = ? AND tl.is_active = 1'
-      ).get(requester.id);
-      if (tl) { name = tl.name; email = tl.email; } else skip = 'The requester has no Team Lead assigned in Getmeds.';
+      await structure();
+      const tl = await chain.teamLeadFor(requester, place);
+      if (tl) { name = tl.name; email = tl.email; source = tl.source; } else skip = 'The requester has no Team Lead in Getmeds.';
+    } else if (r.kind === 'head') {
+      await structure();
+      const h = await chain.headFor(requester, department, place, chans);
+      if (h.missing) skip = h.missing; else { name = h.name; email = h.email; source = h.source; }
     }
     if (!skip && lower(email) === lower(requester.email)) skip = "The requester's own step.";
     else if (!skip && seen.has(lower(email))) skip = 'Same approver as an earlier step.';
     if (!skip) seen.add(lower(email));
     const user = email ? await db.prepare('SELECT id FROM users WHERE lower(email) = ? AND is_active = 1').get(lower(email)) : null;
-    out.push({ label: r.label, name: name || null, email: email ? lower(email) : null, user_id: user ? user.id : null, skip });
+    out.push({ label: r.label, name: name || null, email: email ? lower(email) : null, user_id: user ? user.id : null, skip, source });
   }
   return out;
 }
@@ -1727,7 +1793,7 @@ async function runReminders(now = new Date()) {
 
 module.exports = {
   isEnabled, MaError,
-  formOptions, financeOptions, teamOptions, getRoutes, setRoute,
+  formOptions, financeOptions, teamOptions, getRoutes, setRoute, setDepartmentMap, previewRoute, routePeople,
   create, list, detail, withdraw, resend, resubmit, financeReturn,
   approvalView, decide, decideInApp, waitingCount,
   uploadUrl, attachFile, fileUrl, deleteFile,
