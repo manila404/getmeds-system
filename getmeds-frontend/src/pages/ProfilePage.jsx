@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import client from '../api/client';
 import toast from 'react-hot-toast';
-import { UserRound, ShieldCheck, Loader2 } from 'lucide-react';
+import { UserRound, ShieldCheck, Loader2, BellRing, Smartphone } from 'lucide-react';
+import { usePushNotifications } from '../hooks/usePushNotifications';
 import { DIVISIONS, SUB_DIVISIONS_BY_DIVISION } from '../constants/divisions';
 import { roleLabel } from '../constants/roles';
 
@@ -52,6 +53,7 @@ const buildSalesperson = (division, displayName) => {
 
 const ProfilePage = () => {
   const { user, refreshUser } = useAuth();
+  const push = usePushNotifications();
 
   const [profileForm, setProfileForm] = useState({
     display_name: user?.name || '',
@@ -328,6 +330,105 @@ const ProfilePage = () => {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Phone & Browser Notification Bar Alerts */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-visible">
+        <div className="p-6 sm:p-8 space-y-4">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <div className="flex items-center gap-2.5">
+              <div className="w-7 h-7 rounded-md bg-sky-100 flex items-center justify-center text-sky-700">
+                <Smartphone size={16} />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-ink-primary">Phone &amp; Browser Hold Alerts</h2>
+                <p className="text-xs text-ink-secondary">
+                  Show held-order alerts directly in your phone&apos;s notification bar even when the browser is minimized.
+                </p>
+              </div>
+            </div>
+            <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border shrink-0 ${
+              push.isSubscribed
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-slate-100 text-slate-600 border-slate-200'
+            }`}>
+              {push.isSubscribed ? 'Enabled on This Device' : 'Off on This Device'}
+            </span>
+          </div>
+
+          {push.needsIosSafariSwitch ? (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              On iPhone / iPad, please open <strong>hub.getmeds.ph</strong> in <strong>Safari</strong> first, tap <strong>Share → Add to Home Screen</strong>, then open <strong>Getmeds Hub</strong> from your Home Screen icon to enable notification-bar alerts.
+            </p>
+          ) : push.needsIosInstall ? (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              On iPhone / iPad, Apple requires installing the web app first: tap <strong>Share → Add to Home Screen</strong>, open <strong>Getmeds Hub</strong> from your Home Screen icon, and then return here to enable alerts.
+            </p>
+          ) : push.needsAndroidChromeSwitch ? (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              You are viewing this inside an in-app browser. Tap menu (<strong>⋮ → Open in Chrome</strong>) to enable phone notification-bar alerts.
+            </p>
+          ) : !push.isSupported ? (
+            <p className="text-xs text-ink-secondary">
+              This browser does not support Web Push notifications. Use Chrome, Edge, or Safari (16.4+ on iOS Home Screen).
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {push.isSubscribed ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={push.isBusy}
+                    onClick={async () => {
+                      const r = await push.sendTestPush();
+                      if (r.ok) toast.success('Test notification sent! Check your notification bar.');
+                      else if (r.message) toast.error(r.message);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-getmeds-blue text-white text-xs font-bold hover:bg-getmeds-blue-dark disabled:opacity-50"
+                  >
+                    <BellRing size={14} /> Send Test Alert
+                  </button>
+                  <button
+                    type="button"
+                    disabled={push.isBusy}
+                    onClick={async () => {
+                      const r = await push.disablePush();
+                      if (r.ok) toast.success('Phone alerts turned off on this device.');
+                      else if (r.message) toast.error(r.message);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-ink-primary hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    Turn Off on This Device
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={push.isBusy}
+                  onClick={async () => {
+                    const r = await push.enablePush();
+                    if (r.ok) toast.success('Phone notification bar alerts enabled!');
+                    else if (r.message) toast.error(r.message);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-getmeds-blue text-white text-xs font-bold hover:bg-getmeds-blue-dark disabled:opacity-50"
+                >
+                  <BellRing size={14} /> {push.isBusy ? 'Enabling…' : 'Enable Notification Bar Alerts'}
+                </button>
+              )}
+              {push.subscriptionCount > 0 && (
+                <span className="text-xs text-ink-secondary">
+                  {push.subscriptionCount} active device{push.subscriptionCount === 1 ? '' : 's'} registered on your account
+                </span>
+              )}
+            </div>
+          )}
+
+          {push.error && (
+            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+              {push.error}
+            </p>
+          )}
+        </div>
       </div>
     </div>
   );

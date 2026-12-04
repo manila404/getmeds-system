@@ -14,6 +14,8 @@ router.get('/summary', c.getSummary);
 router.get('/orders', c.getAllOrders);
 // Sep 24, 2026: the dashboard's Recent Activity feed — same scoping as the two above.
 router.get('/activity', c.getRecentActivity);
+// Dec 4, 2026: Management-only floating alerts (on-hold & returned-to-management orders).
+router.get('/alerts', requireRole('management', 'admin'), c.getManagementAlerts);
 
 // Dec 3, 2026: Management catering tag (who in Management is handling this order).
 router.post('/orders/:id/cater', requireRole('management', 'admin'), c.caterOrder);

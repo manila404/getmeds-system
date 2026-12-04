@@ -1,5 +1,6 @@
 const db = require('../db/database');
 const nodemailer = require('nodemailer');
+const webPushService = require('./webPushService');
 
 /**
  * Send a notification to one or more recipients.
@@ -116,6 +117,19 @@ async function notify({ orderId, recipientIds, message, eventType, orderData = {
     const stored = eventType && plain ? { ...(payload || {}), event_type: eventType } : payload;
     for (const rid of recipientIds) {
       if (rid) await ins.run(orderId || null, rid, message, stored ? JSON.stringify(stored) : null, now);
+    }
+
+    const dispatchPush = () => webPushService.sendHoldPushIfRelevant({
+      orderId,
+      recipientIds,
+      message,
+      eventType,
+      orderData
+    });
+    if (typeof db.afterCommit === 'function') {
+      db.afterCommit(dispatchPush);
+    } else {
+      dispatchPush().catch((err) => console.error('[WEB_PUSH] dispatch error:', err.message));
     }
   }
 

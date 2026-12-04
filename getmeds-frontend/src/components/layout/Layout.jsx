@@ -5,6 +5,8 @@ import Topbar from './Topbar';
 import { useAuth } from '../../hooks/useAuth';
 import LoadingSpinner from '../ui/LoadingSpinner';
 import AnnouncementsPopup from '../stock/AnnouncementsPopup';
+import MobilePushBanner from '../ui/MobilePushBanner';
+import ManagementFloatingAlerts from '../management/ManagementFloatingAlerts';
 
 const Layout = () => {
   const { user, isLoading } = useAuth();
@@ -49,9 +51,11 @@ const Layout = () => {
           onToggleSidebar={() => setIsMobileSidebarOpen(prev => !prev)}
         />
         <main className="flex-1 overflow-x-hidden overflow-y-auto bg-white p-4 sm:p-6 lg:p-8">
+          <MobilePushBanner />
           <Outlet />
         </main>
       </div>
+      <ManagementFloatingAlerts />
     </div>
   );
 };
