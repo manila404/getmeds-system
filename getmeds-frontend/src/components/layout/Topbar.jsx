@@ -392,7 +392,7 @@ const Topbar = ({ onToggleSidebar }) => {
               </div>
 
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
-                {showPhonePushToggle && (push.isSupported || push.needsIosInstall) && (
+                {showPhonePushToggle && (push.isSupported || push.needsIosInstall || push.needsAndroidChromeSwitch) && (
                   <div className="px-3.5 py-2.5 bg-sky-50/70 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <Smartphone size={14} className="text-sky-700 shrink-0" />
@@ -400,18 +400,22 @@ const Topbar = ({ onToggleSidebar }) => {
                         <p className="text-[11px] font-semibold text-sky-950 truncate">
                           Phone notification bar alerts
                         </p>
-                        <p className="text-[10px] text-sky-800 truncate">
+                        <p className="text-[10px] text-sky-800 leading-tight">
                           {push.isSubscribed
                             ? 'Active for held orders on this device'
-                            : push.needsIosInstall
-                              ? 'Add to Home Screen on iPhone first'
-                              : push.permission === 'denied'
-                                ? 'Blocked in browser site settings'
-                                : 'Get alerted even when minimized'}
+                            : push.needsIosSafariSwitch
+                              ? 'Open in Safari → Share → Add to Home Screen'
+                              : push.needsIosInstall
+                                ? 'Tap Share → Add to Home Screen on iPhone first'
+                                : push.needsAndroidChromeSwitch
+                                  ? 'Open in Chrome (⋮ → Open in Chrome) to enable'
+                                  : push.permission === 'denied'
+                                    ? 'Blocked in browser site settings'
+                                    : 'Get alerted even when minimized'}
                         </p>
                       </div>
                     </div>
-                    {!push.needsIosInstall && push.permission !== 'denied' && (
+                    {!push.needsIosInstall && !push.needsAndroidChromeSwitch && push.permission !== 'denied' && (
                       <div className="flex items-center gap-1.5 shrink-0">
                         {push.isSubscribed ? (
                           <button

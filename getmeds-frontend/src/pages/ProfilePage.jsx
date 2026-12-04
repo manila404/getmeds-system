@@ -352,13 +352,21 @@ const ProfilePage = () => {
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                 : 'bg-slate-100 text-slate-600 border-slate-200'
             }`}>
-              {push.isSubscribed ? 'Enabled' : 'Off'}
+              {push.isSubscribed ? 'Enabled on This Device' : 'Off on This Device'}
             </span>
           </div>
 
-          {push.needsIosInstall ? (
+          {push.needsIosSafariSwitch ? (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              On iPhone / iPad, please open <strong>hub.getmeds.ph</strong> in <strong>Safari</strong> first, tap <strong>Share → Add to Home Screen</strong>, then open <strong>Getmeds Hub</strong> from your Home Screen icon to enable notification-bar alerts.
+            </p>
+          ) : push.needsIosInstall ? (
             <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
               On iPhone / iPad, Apple requires installing the web app first: tap <strong>Share → Add to Home Screen</strong>, open <strong>Getmeds Hub</strong> from your Home Screen icon, and then return here to enable alerts.
+            </p>
+          ) : push.needsAndroidChromeSwitch ? (
+            <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-2.5 leading-relaxed">
+              You are viewing this inside an in-app browser. Tap menu (<strong>⋮ → Open in Chrome</strong>) to enable phone notification-bar alerts.
             </p>
           ) : !push.isSupported ? (
             <p className="text-xs text-ink-secondary">

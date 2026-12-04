@@ -104,6 +104,7 @@ describe('Web Push & Management Floating Alerts', () => {
     expect(subRes.status).toBe(200);
     expect(subRes.body.data.subscribed).toBe(true);
     expect(subRes.body.data.count).toBeGreaterThanOrEqual(1);
+    expect(subRes.body.data.endpoints).toContain(endpoint);
 
     // 4. Test push endpoint triggers webpush.sendNotification with JSON payload
     const testRes = await request(app)

@@ -186,12 +186,12 @@ async function removeSubscription(userId, endpoint = null) {
 
 async function getStatus(userId) {
   await ensurePushTable();
-  const [{ publicKey }, row] = await Promise.all([
+  const [{ publicKey }, rows] = await Promise.all([
     getVapidConfig(),
-    db.prepare('SELECT COUNT(*) AS count FROM push_subscriptions WHERE user_id = ?').get(userId),
+    db.prepare('SELECT endpoint FROM push_subscriptions WHERE user_id = ?').all(userId),
   ]);
-  const count = Number(row?.count || 0);
-  return { publicKey, subscribed: count > 0, count };
+  const endpoints = rows.map((r) => r.endpoint).filter(Boolean);
+  return { publicKey, subscribed: endpoints.length > 0, count: endpoints.length, endpoints };
 }
 
 function buildHoldPushPayload({ orderId, message, eventType, orderData = {} }) {

@@ -29,7 +29,7 @@ const MobilePushBanner = () => {
   const push = usePushNotifications();
 
   if (!isSalesRole || dismissed || push.isLoading || push.isSubscribed) return null;
-  if (!push.isSupported && !push.needsIosInstall) return null;
+  if (!push.isSupported && !push.needsIosInstall && !push.needsAndroidChromeSwitch) return null;
 
   const dismiss = () => {
     setDismissed(true);
@@ -56,10 +56,20 @@ const MobilePushBanner = () => {
           {push.needsIosInstall ? <Share size={15} /> : <Smartphone size={15} />}
         </div>
         <div className="min-w-0">
-          {push.needsIosInstall ? (
+          {push.needsIosSafariSwitch ? (
+            <p className="leading-snug">
+              <span className="font-semibold">Get order-hold alerts on your iPhone notification bar:</span>{' '}
+              open <span className="font-semibold">hub.getmeds.ph in Safari</span> first, tap <span className="font-semibold">Share → Add to Home Screen</span>, then open Getmeds Hub from your home screen.
+            </p>
+          ) : push.needsIosInstall ? (
             <p className="leading-snug">
               <span className="font-semibold">Get order-hold alerts on your iPhone notification bar:</span>{' '}
               tap <span className="font-semibold">Share → Add to Home Screen</span>, then open Getmeds Hub from your home screen and turn on Phone Alerts.
+            </p>
+          ) : push.needsAndroidChromeSwitch ? (
+            <p className="leading-snug">
+              <span className="font-semibold">Want order-hold alerts in your phone notification bar?</span>{' '}
+              Open Getmeds Hub in <span className="font-semibold">Chrome</span> (tap menu <span className="font-semibold">⋮ → Open in Chrome</span>) and enable Phone Alerts.
             </p>
           ) : push.permission === 'denied' ? (
             <p className="leading-snug">
@@ -74,7 +84,7 @@ const MobilePushBanner = () => {
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-        {!push.needsIosInstall && push.permission !== 'denied' && (
+        {!push.needsIosInstall && !push.needsAndroidChromeSwitch && push.permission !== 'denied' && (
           <button
             type="button"
             disabled={push.isBusy}
