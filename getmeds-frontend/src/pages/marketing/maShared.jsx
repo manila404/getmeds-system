@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import client from '../../api/client';
 
 /**
@@ -12,6 +13,33 @@ export const peso = (n) => `₱${(Number(n) || 0).toLocaleString('en-PH', { mini
  * Dec 3, 2026: how many Marketing Activities wait on my decision now (menu badge, list tab).
  * Refreshed every minute and when the window gets focus; 0 while the feature is off.
  */
+/**
+ * Dec 4, 2026: keeps Marketing screens live. Asks the server for a short fingerprint every few seconds
+ * (and when the tab is shown again); when it changes, the list, the open MKTG and the waiting badge are
+ * reloaded. Nothing is reloaded while nothing changes, and it pauses while the tab is hidden.
+ */
+export function useMarketingLive(intervalMs = 5000) {
+  const qc = useQueryClient();
+  const last = useRef(null);
+  const { data } = useQuery({
+    queryKey: ['marketing-stamp'],
+    queryFn: () => client.get('/api/marketing/stamp').then((r) => r.data?.data?.stamp || null),
+    refetchInterval: intervalMs,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    staleTime: 0
+  });
+  useEffect(() => {
+    if (!data) return;
+    if (last.current && last.current !== data) {
+      qc.invalidateQueries({ queryKey: ['marketing'] });
+      qc.invalidateQueries({ queryKey: ['marketing-detail'] });
+      qc.invalidateQueries({ queryKey: ['marketing-waiting-count'] });
+    }
+    last.current = data;
+  }, [data, qc]);
+}
+
 export const useMarketingWaitingCount = (enabled = true) => useQuery({
   queryKey: ['marketing-waiting-count'],
   queryFn: () => client.get('/api/marketing/waiting-count').then((r) => Number(r.data?.data?.count) || 0),

@@ -885,6 +885,23 @@ describe('Marketing Activities', () => {
     }
   });
 
+  it('live screens: the stamp changes when something happens, and only then', async () => {
+    await setDefaultRoute();
+    const stamp = async () => (await request(app).get('/api/marketing/stamp').set(auth(medrep))).body.data.stamp;
+    const s0 = await stamp();
+    expect(s0).toMatch(/^[0-9a-f]{16}$/);
+    expect(await stamp()).toBe(s0); // nothing happened
+    const id = (await file()).body.data.ma.id;
+    const s1 = await stamp();
+    expect(s1).not.toBe(s0); // filed
+    await approve(tokenFor('tl.ma@getmeds.ph'));
+    const s2 = await stamp();
+    expect(s2).not.toBe(s1); // a decision by someone else
+    await request(app).post(`/api/marketing/${id}/withdraw`).set(auth(medrep)).send({});
+    expect(await stamp()).not.toBe(s2);
+    expect((await request(app).get('/api/marketing/stamp')).status).toBe(401);
+  });
+
   it('the Zoho write lock allows the two journal writes and nothing else new', () => {
     expect(() => assertZohoCallAllowed('POST', '/journals')).not.toThrow();
     expect(() => assertZohoCallAllowed('POST', '/journals/123/attachment')).not.toThrow();

@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Loader2, PlusCircle, Layers, Hourglass, Undo2, Landmark, CalendarClock, CheckCircle2, X } from 'lucide-react';
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
-import { StatusPill, peso, fmtDate, errText, useMarketingWaitingCount } from './maShared';
+import { StatusPill, peso, fmtDate, errText, useMarketingWaitingCount, useMarketingLive } from './maShared';
 
 /**
  * Marketing Activities list (Dec 3, 2026).
@@ -43,6 +43,7 @@ const MarketingListPage = () => {
   const { user } = useAuth();
   const role = String(user?.role || '').toLowerCase();
   const { data: waitingCount = 0 } = useMarketingWaitingCount();
+  useMarketingLive(); // Dec 4, 2026: changes by others appear without a refresh
   const tabs = [
     ['all', 'All'],
     ['waiting', 'Waiting for my approval'],

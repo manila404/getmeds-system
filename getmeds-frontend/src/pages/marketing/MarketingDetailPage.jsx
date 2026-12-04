@@ -9,7 +9,7 @@ import RoiCheck from './RoiCheck';
 import DecisionControls from './DecisionControls';
 import IconAction from '../../components/ui/IconAction';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
-import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL } from './maShared';
+import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL, useMarketingLive } from './maShared';
 import RomiPanel from './RomiPanel';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
@@ -166,6 +166,7 @@ const MarketingDetailPage = () => {
   const [activeTab, setActiveTab] = useState('timeline');
   const [showLog, setShowLog] = useState(false);
   const key = ['marketing-detail', id];
+  useMarketingLive(); // Dec 4, 2026: a decision, return or posting by someone else appears without a refresh
   const { data, isLoading, isError, error, refetch } = useQuery({
     queryKey: key,
     queryFn: () => client.get(`/api/marketing/${id}`).then((r) => r.data?.data)

@@ -720,6 +720,24 @@ const WAITING_ON_ME = `EXISTS (SELECT 1 FROM ma_approval_steps s WHERE s.ma_id =
   AND (s.approver_user_id = ? OR lower(s.approver_email) = ?))`;
 
 /** How many Marketing Activities wait on this user's decision now (the menu's badge). */
+/**
+ * Dec 4, 2026: a fingerprint of everything Marketing Activities shows (requests, approval decisions,
+ * history, files). Screens poll it every few seconds and reload only when it changes, so a decision or
+ * a posting by someone else appears without a refresh. It is a hash: it says nothing about the data.
+ */
+async function liveStamp() {
+  const r = await db.prepare(
+    `SELECT (SELECT COALESCE(MAX(updated_at), '') FROM ma_requests) AS a,
+            (SELECT COUNT(*) FROM ma_requests) AS b,
+            (SELECT COALESCE(MAX(id), 0) FROM ma_events) AS c,
+            (SELECT COALESCE(MAX(decided_at), '') FROM ma_approval_steps) AS d,
+            (SELECT COUNT(*) FROM ma_files) AS e,
+            (SELECT COALESCE(MAX(id), 0) FROM ma_files) AS f`
+  ).get();
+  const raw = [r.a, r.b, r.c, r.d, r.e, r.f].join('|');
+  return { stamp: crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) };
+}
+
 async function waitingCount(user) {
   const r = await db.prepare(
     `SELECT COUNT(*) AS n FROM ma_requests m WHERE m.status = 'pending_approval' AND ${WAITING_ON_ME}`
@@ -1818,7 +1836,7 @@ module.exports = {
   approvalView, decide, decideInApp, waitingCount,
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
-  romiPreview, recordActuals,
+  romiPreview, recordActuals, liveStamp,
   runReminders,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

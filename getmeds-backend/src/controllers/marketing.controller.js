@@ -38,6 +38,7 @@ exports.list = wrap((req) => svc.list(req.user, { scope: String(req.query.scope 
 exports.create = wrap((req) => svc.create(req.user, body(req)));
 exports.detail = wrap((req) => svc.detail(req.user, id(req)));
 exports.waitingCount = wrap((req) => svc.waitingCount(req.user));
+exports.liveStamp = wrap(() => svc.liveStamp());
 // Dec 3, 2026: the signed-in approver decides on screen (same rules as the emailed link).
 exports.decideInApp = wrap((req) => svc.decideInApp(req.user, id(req), {
   decision: body(req).decision,
