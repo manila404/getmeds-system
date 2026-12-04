@@ -532,9 +532,16 @@ const MarketingDetailPage = () => {
                       {liquidation.returned_note && <Row k="Finance's note">{`${liquidation.returned_note} (${liquidation.returned_by_name || ''}, ${formatPHT(liquidation.returned_at)})`}</Row>}
                     </dl>
                   )}
-                  <div>
-                    <p className="text-xs font-semibold text-ink-secondary uppercase tracking-wide mb-2">Receipts / proof of billing</p>
+                  {/* Dec 4, 2026: receipts are required to file (the server refuses without one); say so plainly. */}
+                  <div className={can.submit_liquidation && !liqFiles.length ? 'rounded-lg border border-amber-300 bg-amber-50/60 p-3' : ''}>
+                    <p className="text-xs font-semibold text-ink-secondary uppercase tracking-wide mb-2">
+                      Receipts / proof of billing{can.submit_liquidation && <span className="text-red-600"> *</span>}
+                      {can.submit_liquidation && <span className="ml-2 normal-case font-normal tracking-normal text-ink-secondary">Required: at least one file</span>}
+                    </p>
                     <FileList maId={ma.id} files={liqFiles} canAdd={can.add_liquidation_files} kind="liquidation" onChanged={refresh} />
+                    {can.submit_liquidation && !liqFiles.length && (
+                      <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-amber-800"><Receipt className="h-3.5 w-3.5" />Attach at least one receipt or proof of billing before filing the liquidation.</p>
+                    )}
                   </div>
                   {can.submit_liquidation && <DraftBanner draft={liqDraft} />}
                   {can.submit_liquidation && (
@@ -546,8 +553,8 @@ const MarketingDetailPage = () => {
                         <input className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-sm" maxLength={2000} value={liq.remarks} onChange={(e) => setLiq((s) => ({ ...s, remarks: e.target.value }))} />
                       </label>
                       <div className="sm:col-span-3 flex items-center justify-between gap-3">
-                        <span className="text-xs text-ink-secondary">{liqFiles.length ? `${liqFiles.length} file(s) attached.` : 'Upload the receipts first.'} It goes straight to Finance.</span>
-                        <button type="submit" disabled={fileLiq.isPending || !liqFiles.length} className="rounded-md bg-getmeds-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">File liquidation</button>
+                        <span className={`text-xs ${liqFiles.length ? 'text-ink-secondary' : 'font-semibold text-amber-800'}`}>{liqFiles.length ? `${liqFiles.length} file(s) attached. It goes straight to Finance.` : 'A receipt is required before you can file.'}</span>
+                        <button type="submit" disabled={fileLiq.isPending || !liqFiles.length} title={liqFiles.length ? undefined : 'Attach at least one receipt first'} className="rounded-md bg-getmeds-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-50 disabled:cursor-not-allowed">File liquidation</button>
                       </div>
                     </form>
                   )}
