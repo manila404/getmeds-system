@@ -1,0 +1,69 @@
+'use strict';
+
+const svc = require('../services/marketingActivityService');
+
+/**
+ * Marketing Activities (Dec 3, 2026). Thin HTTP layer over services/marketingActivityService.js;
+ * every rule lives there. Off (404 FEATURE_OFF) unless GETMEDS_MARKETING_ACTIVITIES=true.
+ */
+const wrap = (fn) => async (req, res, next) => {
+  if (!svc.isEnabled()) {
+    return res.status(404).json({ success: false, error: { code: 'FEATURE_OFF', message: 'Marketing Activities is not switched on.' } });
+  }
+  try {
+    const data = await fn(req);
+    res.json({ success: true, data });
+  } catch (err) {
+    if (err instanceof svc.MaError) {
+      return res.status(err.status).json({ success: false, error: { code: err.code, message: err.message } });
+    }
+    // Dec 4, 2026: anything unexpected goes to the app's error handler, which saves the real problem in
+    // the Error log and shows the person only a plain sentence and a reference (middleware/errorHandler.js).
+    next(err);
+  }
+};
+
+const body = (req) => req.body || {};
+const id = (req) => Number(req.params.id);
+
+// Logged in
+exports.options = wrap(() => svc.formOptions());
+exports.financeOptions = wrap(() => svc.financeOptions());
+exports.team = wrap((req) => svc.teamOptions(req.user));
+// Dec 4, 2026: ROMI. Live preview while filling the form (same arithmetic as everywhere else), and
+// Finance recording the actual sales after the liquidation.
+exports.romiPreview = wrap((req) => svc.romiPreview(req.user, body(req)));
+exports.recordActuals = wrap((req) => svc.recordActuals(req.user, id(req), body(req)));
+exports.list = wrap((req) => svc.list(req.user, { scope: String(req.query.scope || 'mine'), status: req.query.status }));
+exports.create = wrap((req) => svc.create(req.user, body(req)));
+exports.detail = wrap((req) => svc.detail(req.user, id(req)));
+exports.waitingCount = wrap((req) => svc.waitingCount(req.user));
+// Dec 3, 2026: the signed-in approver decides on screen (same rules as the emailed link).
+exports.decideInApp = wrap((req) => svc.decideInApp(req.user, id(req), {
+  decision: body(req).decision,
+  note: body(req).note,
+  ip: req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : req.ip
+}));
+exports.withdraw = wrap((req) => svc.withdraw(req.user, id(req), body(req).note));
+// Dec 4, 2026: returned for revision → the requester edits and sends it again; Finance can return before releasing.
+exports.resubmit = wrap((req) => svc.resubmit(req.user, id(req), body(req)));
+exports.financeReturn = wrap((req) => svc.financeReturn(req.user, id(req), body(req).note));
+exports.resend = wrap((req) => svc.resend(req.user, id(req)));
+exports.uploadUrl = wrap((req) => svc.uploadUrl(req.user, id(req), body(req)));
+exports.attachFile = wrap((req) => svc.attachFile(req.user, id(req), body(req)));
+exports.fileUrl = wrap((req) => svc.fileUrl(req.user, id(req), req.params.fileId, { download: req.query.download === '1' }));
+exports.deleteFile = wrap((req) => svc.deleteFile(req.user, id(req), req.params.fileId));
+exports.submitLiquidation = wrap((req) => svc.submitLiquidation(req.user, id(req), body(req)));
+exports.returnLiquidation = wrap((req) => svc.returnLiquidation(req.user, id(req), body(req).note));
+exports.postAdvance = wrap((req) => svc.postAdvance(req.user, id(req), body(req)));
+exports.postLiquidation = wrap((req) => svc.postLiquidation(req.user, id(req), body(req)));
+exports.getRoutes = wrap(() => svc.getRoutes());
+exports.setRoute = wrap((req) => svc.setRoute(req.user, body(req).department, body(req).steps));
+
+// The emailed link — no login; the token is the credential.
+exports.approvalView = wrap((req) => svc.approvalView(req.params.token));
+exports.decide = wrap((req) => svc.decide(req.params.token, {
+  decision: body(req).decision,
+  note: body(req).note,
+  ip: req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : req.ip
+}));

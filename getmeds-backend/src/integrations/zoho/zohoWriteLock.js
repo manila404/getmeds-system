@@ -47,6 +47,11 @@ const APPROVED_WRITES = [
   write('POST', '/shipmentorders', 'Dispatch creates the shipment'),
   write('PUT', '/shipmentorders/:id', "Dispatch adds or updates a shipment's tracking number in Zoho"),
   write('POST', '/shipmentorders/:id/status/delivered', 'Dispatch marks the shipment delivered'),
+  // Dec 3, 2026: Marketing Activities (Zoho BOOKS, booksClient.js). Finance posts the advance
+  // (Reference# MKTG-####) and the liquidation (Reference# LIQ-####) as manual journals, and the
+  // requester's receipts go onto the liquidation journal. Nothing edits or deletes a journal.
+  write('POST', '/journals', 'Finance posts a Marketing Activity advance or liquidation journal'),
+  write('POST', '/journals/:id/attachment', "attach a Marketing Activity's receipts to its journal"),
 ];
 
 /**

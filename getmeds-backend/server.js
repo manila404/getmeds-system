@@ -84,6 +84,18 @@ async function main() {
     } else {
       console.log('   Zoho Auto-Sync: background reconcile is OFF (ZOHO_AUTO_SYNC_ENABLED=false) — orders still refresh when opened.\n');
     }
+
+    // Dec 3, 2026: Marketing Activity liquidation reminders, hourly (each MA is reminded at most
+    // once a day). The database lock keeps two server instances from sending the same reminder.
+    const marketing = require('./src/services/marketingActivityService');
+    if (marketing.isEnabled()) {
+      const { withLock } = require('./src/services/cronLock');
+      const runMa = () => withLock('ma_reminders', 4 * 60 * 1000, () => marketing.runReminders())
+        .catch((err) => console.error('[MA] Reminder run failed:', err.message));
+      setTimeout(runMa, 60 * 1000);
+      setInterval(runMa, 60 * 60 * 1000);
+      console.log('   Marketing Activities: ON — liquidation reminders checked every hour.\n');
+    }
   });
 }
 

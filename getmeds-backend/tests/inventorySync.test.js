@@ -75,6 +75,30 @@ describe('Inventory & Stock Synchronization API', () => {
       const amox = created.find((p) => p.sku === 'AMOX-500-CAP');
       expect(amox.unit_price).toBe(8.5);
       expect(amox.is_active).toBe(1);
+      // Dec 4, 2026: Zoho's purchase_rate is the cost used for Marketing Activities' ROMI.
+      expect(amox.unit_cost).toBe(5.75);
+    });
+
+    test('a later pull keeps the known cost when Zoho leaves purchase_rate out, and never writes it as 0', async () => {
+      await db.prepare("UPDATE products SET unit_cost = 4.2 WHERE sku = 'AMOX-500-CAP'").run();
+      const zoho = require('../src/integrations/zoho');
+      const real = zoho.listItems.bind(zoho);
+      const spy = jest.spyOn(zoho, 'listItems').mockImplementation(async (...a) => {
+        const res = await real(...a);
+        // Zoho leaves the cost out on one item, and reports 0 (its "not filled in") on another.
+        return { ...res, items: res.items.map(({ purchase_rate, ...i }) => (i.sku === 'PARA-500-TAB' ? { ...i, purchase_rate: 0 } : i)) };
+      });
+      try {
+        await request(app).post('/api/inventory/sync-pull').set('Authorization', `Bearer ${adminToken}`);
+        expect((await db.prepare("SELECT unit_cost FROM products WHERE sku = 'AMOX-500-CAP'").get()).unit_cost).toBe(4.2);
+        await db.prepare("UPDATE products SET unit_cost = NULL WHERE sku = 'PARA-500-TAB'").run();
+        await request(app).post('/api/inventory/sync-pull').set('Authorization', `Bearer ${adminToken}`);
+        expect((await db.prepare("SELECT unit_cost FROM products WHERE sku = 'PARA-500-TAB'").get()).unit_cost).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+      await request(app).post('/api/inventory/sync-pull').set('Authorization', `Bearer ${adminToken}`);
+      expect((await db.prepare("SELECT unit_cost FROM products WHERE sku = 'AMOX-500-CAP'").get()).unit_cost).toBe(5.75);
     });
 
     test('running it again does not duplicate — matches by zoho_item_id and updates instead', async () => {
