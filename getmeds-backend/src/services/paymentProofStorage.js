@@ -38,6 +38,9 @@
 const { createClient } = require('@supabase/supabase-js');
 const db = require('../db/database');
 const sanity = require('./sanityStorage');
+// Dec 4, 2026: development only — with LOCAL_FILE_STORAGE=true (and never in production) files are kept in a
+// folder on this computer instead of Supabase, so uploads can be tried on a laptop. See localFileStorage.js.
+const local = require('./localFileStorage');
 
 // The bucket created on Sep 4 is still literally named `pod`. Supabase cannot
 // rename a bucket, so this is an env override rather than a hard-coded change:
@@ -153,6 +156,7 @@ function validateUpload({ contentType, fileSize }) {
 }
 
 async function createUploadUrl(storagePath) {
+  if (local.isEnabled()) return { signedUrl: local.uploadUrl(storagePath), token: null, path: storagePath };
   const { data, error } = await client().storage.from(BUCKET).createSignedUploadUrl(storagePath);
   if (error) throw error;
   return { signedUrl: data.signedUrl, token: data.token, path: data.path };
@@ -173,6 +177,7 @@ async function sanityAssetFor(storagePath) {
 }
 
 async function createViewUrl(storagePath, expiresIn = VIEW_URL_TTL_SECONDS) {
+  if (local.isEnabled()) return local.viewUrl(storagePath, expiresIn);
   const asset = await sanityAssetFor(storagePath);
   if (asset) return asset.sanity_url;
   const { data, error } = await client().storage.from(BUCKET).createSignedUrl(storagePath, expiresIn);
@@ -190,6 +195,7 @@ async function createViewUrl(storagePath, expiresIn = VIEW_URL_TTL_SECONDS) {
  * control.
  */
 async function createDownloadUrl(storagePath, fileName, expiresIn = VIEW_URL_TTL_SECONDS) {
+  if (local.isEnabled()) return local.viewUrl(storagePath, expiresIn, { download: true, fileName });
   const asset = await sanityAssetFor(storagePath);
   if (asset) return sanity.downloadUrl(asset.sanity_url, fileName);
   const { data, error } = await client()
@@ -206,6 +212,7 @@ async function createDownloadUrl(storagePath, fileName, expiresIn = VIEW_URL_TTL
  */
 async function removeQuietly(storagePath) {
   if (!storagePath) return false;
+  if (local.isEnabled()) return local.remove(storagePath);
   // The Sanity copy first, then the Supabase object (which only exists for files
   // not moved yet, or whose move failed). Each is best-effort on its own.
   const asset = await sanityAssetFor(storagePath);
@@ -293,7 +300,7 @@ async function downloadRendition(storagePath, transform) {
  * Returns true when the file is now in Sanity.
  */
 async function moveToSanityQuietly(storagePath, { contentType, fileName } = {}) {
-  if (!sanity.isEnabled() || !storagePath) return false;
+  if (local.isEnabled() || !sanity.isEnabled() || !storagePath) return false;
   try {
     if (await sanityAssetFor(storagePath)) return true;
     const buffer = await downloadFileFromSupabase(storagePath);
@@ -312,6 +319,7 @@ async function moveToSanityQuietly(storagePath, { contentType, fileName } = {}) 
 }
 
 async function downloadFileFromSupabase(storagePath) {
+  if (local.isEnabled()) return local.read(storagePath);
   const { data, error } = await client().storage.from(BUCKET).download(storagePath);
   if (error) throw error;
   return Buffer.from(await data.arrayBuffer());

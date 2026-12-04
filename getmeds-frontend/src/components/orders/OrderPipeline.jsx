@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Minus, ChevronRight, Clock, XCircle, Info, Filter, X } from 'lucide-react';
+import { Check, Minus, ChevronRight, Clock, XCircle, Info, Filter, X, Undo2 } from 'lucide-react';
 import { formatPHT } from '../../utils/dateUtils';
 import { roleLabel } from '../../constants/roles';
 
@@ -52,6 +52,13 @@ const STATE_STYLE = {
     ring: 'bg-state-error text-white',
     text: 'text-red-800',
     icon: <XCircle className="w-3.5 h-3.5" />
+  },
+  // Dec 4, 2026: Marketing Activities — sent back to be fixed and resubmitted (not final, unlike terminal).
+  // Orders never produce this state, so their trail is unchanged.
+  returned: {
+    ring: 'bg-amber-500 text-white',
+    text: 'text-amber-900',
+    icon: <Undo2 className="w-3.5 h-3.5" strokeWidth={2.5} />
   }
 };
 
@@ -285,6 +292,10 @@ const OrderPipeline = ({ timeline, focusEntity = null, onClearFocus }) => {
 
                 {s.state === 'done' && !byState && s.note && (
                   <p className="text-xs text-ink-secondary mt-0.5">{s.note}</p>
+                )}
+
+                {s.state === 'returned' && s.note && (
+                  <p className="text-xs text-amber-800 mt-0.5">{s.note}</p>
                 )}
 
                 {s.state === 'terminal' && s.note && (

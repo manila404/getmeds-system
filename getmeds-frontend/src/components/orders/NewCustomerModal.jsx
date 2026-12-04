@@ -3,6 +3,8 @@ import { useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { X, Building2, MapPin, FileText, Loader2, AlertTriangle, UserCheck, CheckCircle2, CloudOff, Copy } from 'lucide-react';
 import client from '../../api/client';
+import { useFormDraft } from '../../hooks/useFormDraft';
+import DraftBanner from '../ui/DraftBanner';
 
 // Sep 18, 2026: how a fuzzy match earned its place on screen — mirrors
 // PendingCustomersPage.jsx's MATCH_LABEL for the same reasons, so a rep who
@@ -224,6 +226,22 @@ const NewCustomerModal = ({ initialName = '', onClose, onCreated }) => {
   const [outcome, setOutcome] = useState(null);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  // Dec 4, 2026: unfinished entries kept in this browser for a few hours (hooks/useFormDraft.js).
+  // The name fills below only derive fields from other fields, so restoring the whole form is stable.
+  const customerDraft = useFormDraft('new-customer', { form, sameAsBilling }, {
+    enabled: !outcome,
+    note: 'Attached documents are not kept; add them again.',
+    hasContent: (d) => {
+      const f = d.form || {};
+      return Boolean(f.first_name || f.last_name || f.email || f.phone || f.contact_number || f.tin || f.lto_license_number
+        || f.company_name || f.billing_address?.address || f.shipping_address?.address);
+    },
+    onRestore: (d) => {
+      if (d.form) setForm((cur) => ({ ...cur, ...d.form }));
+      if (typeof d.sameAsBilling === 'boolean') setSameAsBilling(d.sameAsBilling);
+    }
+  });
   const setAddr = (which, k, v) =>
     setForm((f) => ({ ...f, [which]: { ...f[which], [k]: v } }));
 
@@ -295,6 +313,7 @@ const NewCustomerModal = ({ initialName = '', onClose, onCreated }) => {
   const create = useMutation({
     mutationFn: (body) => client.post('/api/customers', body).then((r) => r.data),
     onSuccess: (res) => {
+      customerDraft.clear(); // the customer exists (in Zoho, or held here); nothing left to bring back
       // Deliberately does NOT close the modal or claim Zoho. `held` is the
       // difference between "this customer exists in Zoho" and "this customer
       // exists here and is queued", and the rep has to be told which.
@@ -481,6 +500,8 @@ const NewCustomerModal = ({ initialName = '', onClose, onCreated }) => {
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {!outcome && <DraftBanner draft={customerDraft} className="mx-5 mt-4" />}
 
         {blocked && (
           <div className="mx-5 mt-4 rounded-lg border border-state-error/40 bg-red-50 px-4 py-3">

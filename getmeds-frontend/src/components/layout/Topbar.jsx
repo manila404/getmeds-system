@@ -142,7 +142,13 @@ const Topbar = ({ onToggleSidebar }) => {
     setIsNotificationsOpen(false);
     if (n.order_id) {
       navigate(`/orders/${n.order_id}`);
+      return;
     }
+    // Dec 3, 2026: notices that are not about an order (Marketing Activities) carry their own link.
+    try {
+      const p = typeof n.payload === 'string' ? JSON.parse(n.payload) : n.payload;
+      if (p && typeof p.link === 'string' && p.link.startsWith('/')) navigate(p.link);
+    } catch { /* no link */ }
   };
 
   const formatTimestamp = (dateStr) => {

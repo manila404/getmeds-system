@@ -260,4 +260,27 @@ async function getUserIdsByRole(...roles) {
   return users.map(u => u.id);
 }
 
-module.exports = { notify, getUserIdsByRole, _sendRealEmail: sendRealEmail, _sendRealGoogleChat: sendRealGoogleChat };
+/**
+ * Dec 3, 2026 (Marketing Activities): one email with the caller's own subject, text and HTML,
+ * not the order template notify() builds. Logged like every other email (the log is the audit
+ * trail when SMTP is not configured), then sent for real when SMTP_HOST is set. Never throws.
+ * Returns true when an SMTP server accepted it, false when it was only logged or failed.
+ */
+async function sendMail({ to, subject, text, html }) {
+  if (!to) return false;
+  console.log('[EMAIL_LOG]', JSON.stringify({ to, subject, body: text }));
+  const transporter = getTransporter();
+  if (!transporter) return false;
+  try {
+    await transporter.sendMail({
+      from: process.env.SMTP_FROM || '"Getmeds Orders" <no-reply@getmeds.ph>',
+      to, subject, text, html: html || undefined
+    });
+    return true;
+  } catch (err) {
+    console.error(`[EMAIL] Failed to send real email to ${to}:`, err.message);
+    return false;
+  }
+}
+
+module.exports = { notify, getUserIdsByRole, sendMail, _sendRealEmail: sendRealEmail, _sendRealGoogleChat: sendRealGoogleChat };

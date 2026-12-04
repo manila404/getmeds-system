@@ -24,7 +24,8 @@
     "migrate:pg": "node src/db/migrate.pg.js",
     "portcheck": "node scripts/portcheck.js src",
     "verify:pg": "node tests/pgLayer.verify.js",
-    "create:user": "node scripts/create-user.js"
+    "create:user": "node scripts/create-user.js",
+    "seed:marketing-demo": "node scripts/dev-seed-marketing.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.115.0",

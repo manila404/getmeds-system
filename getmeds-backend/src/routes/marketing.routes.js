@@ -1,0 +1,51 @@
+const express = require('express');
+const router = express.Router();
+const { requireAuth, requireRole } = require('../middleware/auth');
+const c = require('../controllers/marketing.controller');
+
+/**
+ * Marketing Activities (Dec 3, 2026). See services/marketingActivityService.js.
+ * Who may do what (the service re-checks ownership and the MA's status):
+ *   file, withdraw, upload, liquidate   the requester (MedRep, Team Lead, Management, Admin)
+ *   see                                 the requester, its approvers, Finance, Management, Admin
+ *   post journals, return liquidation   Finance, Admin
+ *   approval routes                     Admin
+ * Approvers decide through the emailed link (routes/maApprovals.routes.js, no login) or, when they
+ * have a Getmeds account, on screen: POST /:id/decide. Any signed-in role may be an approver, so
+ * the approver's routes take every role (the service checks who may see and decide).
+ */
+router.use(requireAuth);
+
+const ALL = ['medrep', 'team_lead', 'management', 'admin', 'finance'];
+const ANY = [...ALL, 'dispatch'];
+
+router.get('/options', requireRole(...ALL), c.options);
+router.get('/team', requireRole(...ALL), c.team);
+router.post('/romi-preview', requireRole(...ALL), c.romiPreview);
+router.get('/finance-options', requireRole('finance', 'admin'), c.financeOptions);
+router.get('/routes', requireRole('admin'), c.getRoutes);
+router.put('/routes', requireRole('admin'), c.setRoute);
+
+router.get('/waiting-count', requireRole(...ANY), c.waitingCount);
+router.get('/', requireRole(...ANY), c.list);
+router.post('/', requireRole('medrep', 'team_lead', 'management', 'admin'), c.create);
+router.get('/:id', requireRole(...ANY), c.detail);
+router.post('/:id/decide', requireRole(...ANY), c.decideInApp);
+router.post('/:id/withdraw', requireRole(...ALL), c.withdraw);
+// Dec 4, 2026: return for revision. Approvers return through /decide (or the emailed link) with decision 'return'.
+router.put('/:id/resubmit', requireRole(...ALL), c.resubmit);
+router.post('/:id/return', requireRole('finance', 'admin'), c.financeReturn);
+router.post('/:id/resend-approval', requireRole(...ALL), c.resend);
+
+router.post('/:id/files/upload-url', requireRole(...ALL), c.uploadUrl);
+router.post('/:id/files', requireRole(...ALL), c.attachFile);
+router.get('/:id/files/:fileId/url', requireRole(...ALL), c.fileUrl);
+router.delete('/:id/files/:fileId', requireRole(...ALL), c.deleteFile);
+
+router.post('/:id/liquidation', requireRole(...ALL), c.submitLiquidation);
+router.post('/:id/liquidation/return', requireRole('finance', 'admin'), c.returnLiquidation);
+router.post('/:id/post-advance', requireRole('finance', 'admin'), c.postAdvance);
+router.post('/:id/post-liquidation', requireRole('finance', 'admin'), c.postLiquidation);
+router.put('/:id/actuals', requireRole('finance', 'admin'), c.recordActuals);
+
+module.exports = router;

@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { useFormDraft } from '../../hooks/useFormDraft';
+import DraftBanner from '../ui/DraftBanner';
 import { useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
@@ -894,6 +896,51 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveDivision, headquarterInput, papEffective, medrepPicker]);
 
+  // ── Dec 4, 2026: unfinished entries kept in this browser for a few hours (hooks/useFormDraft.js) ──
+  // Declared AFTER the automatic fills above on purpose. A restore sets everything at once, then the
+  // fills above react to the restored Division / Salesperson / PAP and may overwrite the fields they
+  // own. The second pass below runs after them in the same commit and puts those fields back to what
+  // was saved (which was already a settled state when it was typed). Files cannot be kept.
+  const draftValue = {
+    customerId, selectedCustomer, customerType, deliveryAddress, deliveryNotes, receiverName, receiverContactNo,
+    deliveryMethod, doctorName, orderSource, invoicingFrom, termsAndConditions, paymentTerms, isDoctor,
+    expectedShipmentDate, customerTin, glNumber, receiverType, noProofReason, noProofNote, noRxReason, items,
+    taxInclusive, actingMedrepId, zohoSalespersonChoice, ownSalespersonChoice, divisionOverride, salespersonOverride,
+    headquarterInput, subDivisionInput, papOn, papProgram
+  };
+  const restoredOwned = useRef(null);
+  const [restoreTick, setRestoreTick] = useState(0);
+  const orderDraft = useFormDraft(`order-form:${orderForMode || 'self'}`, draftValue, {
+    note: 'Attachments are not kept; add them again.',
+    // Only what the person entered counts: Division, Sub-division and the like fill themselves in on opening.
+    hasContent: (d) => Boolean(d.customerId || (d.items && d.items.length) || d.deliveryNotes || d.doctorName || d.glNumber || d.noProofNote || d.expectedShipmentDate),
+    onRestore: (d) => {
+      selectedCustomerIdRef.current = d.customerId ? String(d.customerId) : '';
+      setCustomerId(d.customerId || ''); setSelectedCustomer(d.selectedCustomer || null); setCustomerType(d.customerType || 'credit');
+      setDeliveryAddress(d.deliveryAddress || ''); setDeliveryNotes(d.deliveryNotes || ''); setReceiverName(d.receiverName || '');
+      setReceiverContactNo(d.receiverContactNo || ''); setDeliveryMethod(d.deliveryMethod || ''); setDoctorName(d.doctorName || '');
+      setInvoicingFrom(d.invoicingFrom || ''); setTermsAndConditions(d.termsAndConditions || ''); setPaymentTerms(d.paymentTerms || '');
+      setIsDoctor(d.isDoctor || ''); setExpectedShipmentDate(d.expectedShipmentDate || ''); setCustomerTin(d.customerTin || '');
+      setGlNumber(d.glNumber || ''); setReceiverType(d.receiverType || ''); setNoProofReason(d.noProofReason || '');
+      setNoProofNote(d.noProofNote || ''); setNoRxReason(d.noRxReason || ''); setItems(Array.isArray(d.items) ? d.items : []);
+      setTaxInclusive(d.taxInclusive !== false); setActingMedrepId(d.actingMedrepId || ''); setPapOn(Boolean(d.papOn));
+      setPapProgram(d.papProgram || '');
+      // Division in the FIRST pass: its rules (Headquarter, Sub-division, Salesperson) then run in this
+      // same commit, and the second pass below, declared after them, puts the saved values back.
+      setDivisionOverride(d.divisionOverride ?? '');
+      restoredOwned.current = d;
+      setRestoreTick((t) => t + 1);
+    }
+  });
+  useEffect(() => {
+    const d = restoredOwned.current;
+    if (!d) return;
+    restoredOwned.current = null;
+    setDivisionOverride(d.divisionOverride ?? ''); setSalespersonOverride(d.salespersonOverride ?? '');
+    setZohoSalespersonChoice(d.zohoSalespersonChoice ?? ''); setOwnSalespersonChoice(d.ownSalespersonChoice ?? '');
+    setSubDivisionInput(d.subDivisionInput ?? ''); setHeadquarterInput(d.headquarterInput ?? ''); setOrderSource(d.orderSource || '');
+  }, [restoreTick]);
+
   // Doctor Name is manual free text, but pre-filled with suggestions drawn
   // from customers already tagged category='doctor' (populated by
   // Management in the Clients Directory, itself sourced from the Zoho
@@ -1572,6 +1619,7 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
       return { ...order, _failedAttachments: failedAttachments };
     },
     onSuccess: (order) => {
+      orderDraft.clear(); // Dec 4, 2026: the order exists; its unfinished entries are no longer needed
       // Invalidate queries so dashboards & orders lists refresh instantly
       qc.invalidateQueries({ queryKey: ['orders'] });
       qc.invalidateQueries({ queryKey: ['my-orders'] });
@@ -1714,6 +1762,8 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
           </button>
         </div>
       </div>
+
+      <DraftBanner draft={orderDraft} />
 
       {/* Main Crisp Card White Container */}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-visible">

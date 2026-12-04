@@ -4,3 +4,8 @@ data/
 coverage/
 getmeds_export.json
 scripts/sanity-migration-map.json
+
+# Dec 4, 2026: development-only local file storage (LOCAL_FILE_STORAGE=true)
+.local-storage/
+# Dec 4, 2026: local-only copy of Zoho Books accounts for testing the journal form (booksClient.js)
+.local-zoho/

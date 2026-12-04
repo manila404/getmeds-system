@@ -230,6 +230,23 @@ exports.notificationRetention = async (req, res, next) => {
 };
 
 /**
+ * Dec 3, 2026: Marketing Activity liquidation reminders (services/marketingActivityService.js runReminders).
+ * server.js also runs this every hour on a long-lived host; this endpoint is for an external scheduler.
+ */
+exports.maReminders = async (req, res, next) => {
+  if (!authorize(req, res)) return;
+  try {
+    const ma = require('../services/marketingActivityService');
+    if (!ma.isEnabled()) return res.json({ success: true, data: { ran: false, reason: 'Marketing Activities is off' } });
+    const outcome = await withLock('ma_reminders', 4 * 60 * 1000, () => ma.runReminders());
+    if (!outcome.ran) return res.json({ success: true, data: { ran: false, reason: 'another run holds the lock' } });
+    return res.json({ success: true, data: { ran: true, ...outcome.result } });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/**
  * GET /api/cron/health
  *
  * Answers "did the scheduled jobs actually run?" — which on a once-a-day cron

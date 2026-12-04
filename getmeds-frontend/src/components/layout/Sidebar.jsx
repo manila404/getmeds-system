@@ -2,10 +2,11 @@ import React, { useState } from 'react';
 import { NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useDebug } from '../../context/DebugContext';
-import { LayoutDashboard, PlusCircle, ClipboardList, CreditCard, History, Truck, MapPin, AlertTriangle, ClipboardCheck, Users, UserCog, Package, X, FlaskConical, BarChart3, Layers, Zap, PanelLeftClose, PanelLeftOpen, UserCheck, CloudOff, ChevronDown, Clock, Pill, Megaphone, Banknote, Target } from 'lucide-react';
+import { LayoutDashboard, PlusCircle, ClipboardList, CreditCard, History, Truck, MapPin, AlertTriangle, ClipboardCheck, Users, UserCog, Package, X, FlaskConical, BarChart3, Layers, Zap, PanelLeftClose, PanelLeftOpen, UserCheck, CloudOff, ChevronDown, Clock, Pill, Megaphone, Banknote, Target, Presentation, ListChecks, Bug } from 'lucide-react';
 import getmedsLogo from '../../assets/GETMEDS PHILIPPINES LOGO.png';
 import { FINANCE_STAGES } from '../../constants/financeStages';
 import { useUnseenAnnouncementsCount } from '../stock/StockAnnouncements';
+import { useMarketingWaitingCount } from '../../pages/marketing/maShared';
 import { useKpiStatus } from '../../hooks/useKpiStatus';
 import { useReturnChecksCount } from '../../hooks/useReturnChecks';
 
@@ -27,6 +28,8 @@ const Sidebar = ({ isOpen = false, onClose, isCollapsed = false, onToggleCollaps
   const unseenAnnouncements = useUnseenAnnouncementsCount(seesAnnouncements);
   // Oct 23, 2026: refunds waiting on Dispatch (badge on its Return checks link).
   const returnCount = useReturnChecksCount(['dispatch', 'admin'].includes(roleForAnnouncements));
+  // Dec 3, 2026: Marketing Activities waiting on this account's approval.
+  const { data: maWaiting = 0 } = useMarketingWaitingCount(Boolean(user));
   // Oct 5, 2026: the KPI page's menu item shows only while the page is switched on
   // (GETMEDS_KPI_PAGE) — see hooks/useKpiStatus.js.
   const kpi = useKpiStatus(roleForAnnouncements, user?.id);
@@ -348,7 +351,9 @@ const Sidebar = ({ isOpen = false, onClose, isCollapsed = false, onToggleCollaps
           { to: '/management/order-ownership', icon: <UserCheck size={19} />, label: 'Order Ownership' },
           // Sep 9, 2026: the Zoho sync retry outbox — see ZohoSyncHealthPage.jsx.
           { to: '/finance/refunds', icon: <Banknote size={19} />, label: 'Refunds' },
-          { to: '/admin/zoho-sync', icon: <Zap size={19} />, label: 'Zoho Sync Health' }
+          { to: '/admin/zoho-sync', icon: <Zap size={19} />, label: 'Zoho Sync Health' },
+          // Dec 4, 2026: the real problem behind each ERR-XXXXXX reference users are shown.
+          { to: '/admin/error-log', icon: <Bug size={19} />, label: 'Error log' }
         ]
       }
     );
@@ -357,6 +362,19 @@ const Sidebar = ({ isOpen = false, onClose, isCollapsed = false, onToggleCollaps
   // Sep 28, 2026: the one primary action (currently always "Create New
   // Order", for every role that has it) drawn as its own button above the
   // rest of the menu, not as a row inside `mainLinks`.
+  // Dec 3, 2026: Marketing Activities (VITE_MARKETING_ACTIVITIES=true). MedRep, Team Lead and Finance get
+  // it in their own list; Management and Admin under Operations; Admin also sets the approvers.
+  // The badge is how many wait on this account's approval (they are emailed too); anyone can be an
+  // approver, so a role without the menu item gets it while something waits on them.
+  if (import.meta.env.VITE_MARKETING_ACTIVITIES === 'true') {
+    const maLink = { to: '/marketing', icon: <Presentation size={19} />, label: 'Marketing Activities', badge: maWaiting };
+    if (['medrep', 'team_lead', 'finance'].includes(role) || (maWaiting > 0 && !['management', 'admin'].includes(role))) mainLinks.push(maLink);
+    const ops = navGroups.find((g) => g.key === 'operations');
+    if (ops) ops.links.push(maLink);
+    const adminGroup = navGroups.find((g) => g.key === 'administration');
+    if (adminGroup) adminGroup.links.push({ to: '/admin/marketing-approvers', icon: <ListChecks size={19} />, label: 'Marketing approvers' });
+  }
+
   const primaryLink = mainLinks.find((l) => l.primaryAction);
   const restOfMainLinks = mainLinks.filter((l) => !l.primaryAction);
 
@@ -613,7 +631,13 @@ const Sidebar = ({ isOpen = false, onClose, isCollapsed = false, onToggleCollaps
                               }
                             >
                               <span className={`mr-3 ${isCollapsed ? 'lg:mr-0' : ''}`}>{link.icon}</span>
-                              <span className={`truncate ${hideWhenCollapsed}`}>{link.label}</span>
+                              <span className={`truncate flex-1 ${hideWhenCollapsed}`}>{link.label}</span>
+                              {/* Dec 3, 2026: e.g. Marketing Activities waiting on my approval. */}
+                              {Boolean(link.badge) && (
+                                <span className={`ml-2 min-w-[1.25rem] text-center rounded-full px-1.5 text-[11px] font-bold bg-getmeds-blue text-white ${hideWhenCollapsed}`}>
+                                  {link.badge}
+                                </span>
+                              )}
                             </NavLink>
                           </li>
                         ))}

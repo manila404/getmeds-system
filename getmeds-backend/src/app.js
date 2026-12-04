@@ -136,10 +136,15 @@ if (String(process.env.ZOHO_MODE || 'mock').toLowerCase() === 'mock') {
 app.use('/api/stock-announcements', require('./routes/stockAnnouncements.routes'));
 app.use('/api/management', managementRoutes);
 app.use('/api/notifications', notificationsRoutes);
+// Dec 4, 2026: the Error log (Admin) — the real problem behind each ERR-XXXXXX reference users are shown.
+app.use('/api/admin/error-logs', require('./routes/errorLogs.routes'));
 app.use('/api/admin', adminRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/attachment-view', attachmentViewRoutes);
+// Dec 4, 2026: development only — the local file storage's signed upload/view links (services/localFileStorage.js).
+// Mounted only when LOCAL_FILE_STORAGE=true and NODE_ENV is not production; the links' signature is the credential.
+if (require('./services/localFileStorage').isEnabled()) app.use('/api/dev-storage', require('./services/localFileStorage').router());
 app.use('/api/test', testRoutes);
 app.use('/api/customers', customersRoutes);
 // Aug 28, 2026: shared polling endpoint for the customers/inventory
@@ -158,6 +163,11 @@ app.use('/api/kpi', require('./routes/kpi.routes'));
 app.use('/api/admin-overview', require('./routes/adminOverview.routes'));
 // KPI SCORECARD (try-out, Oct 21, 2026): NZSD and HRR from the Zoho invoice copy; off unless GETMEDS_KPI_SCORECARD=true.
 app.use('/api/kpi-scorecard', require('./routes/kpiScorecard.routes'));
+// Dec 3, 2026: Marketing Activities (MKTG form → email approvals → Zoho Books journals); off unless
+// GETMEDS_MARKETING_ACTIVITIES=true. The approval link is mounted WITHOUT requireAuth: its one-time
+// token is the credential (routes/maApprovals.routes.js).
+app.use('/api/marketing', require('./routes/marketing.routes'));
+app.use('/api/ma-approvals', require('./routes/maApprovals.routes'));
 
 // 404 handler
 app.use((req, res) => res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: `Route ${req.method} ${req.path} not found` } }));

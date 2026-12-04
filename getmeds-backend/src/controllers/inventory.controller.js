@@ -228,15 +228,21 @@ async function reconcileItems(zohoItems, opts = {}) {
   // column that is not there yet — see services/schemaColumns.js.
   const withTax = await hasColumn('products', 'tax_percentage');
   const withCsp = await hasColumn('products', 'is_csp');
+  // Dec 4, 2026: the item's cost (Zoho purchase_rate) for Marketing Activities' ROMI, in the SAME
+  // statement (no extra round trip), once the column exists. COALESCE keeps the last known cost when
+  // Zoho leaves the field out; a missing cost is never written as 0.
+  const withCost = await hasColumn('products', 'unit_cost');
+  const costSet = withCost ? `, unit_cost = COALESCE(?, unit_cost), unit_cost_synced_at = CASE WHEN CAST(? AS DOUBLE PRECISION) IS NULL THEN unit_cost_synced_at ELSE datetime('now') END` : '';
   const updateStmt = db.prepare(withTax
     ? `UPDATE products SET stock = ?, zoho_stock = ?, zoho_price = ?, zoho_item_id = ?, is_active = ?,
-              zoho_tax_id = ?, tax_name = ?, tax_percentage = ?, last_synced_at = datetime('now') WHERE id = ?`
-    : `UPDATE products SET stock = ?, zoho_stock = ?, zoho_price = ?, zoho_item_id = ?, is_active = ?, last_synced_at = datetime('now') WHERE id = ?`);
+              zoho_tax_id = ?, tax_name = ?, tax_percentage = ?${costSet}, last_synced_at = datetime('now') WHERE id = ?`
+    : `UPDATE products SET stock = ?, zoho_stock = ?, zoho_price = ?, zoho_item_id = ?, is_active = ?${costSet}, last_synced_at = datetime('now') WHERE id = ?`);
   // Never overwrite existing products.is_csp on update; only tag newly created items.
   const insertCols = [
     'name', 'sku', 'unit_price', 'unit', 'stock', 'zoho_stock', 'zoho_price', 'zoho_item_id', 'is_active',
     ...(withTax ? ['zoho_tax_id', 'tax_name', 'tax_percentage'] : []),
-    ...(withCsp ? ['is_csp'] : [])
+    ...(withCsp ? ['is_csp'] : []),
+    ...(withCost ? ['unit_cost'] : [])
   ];
   const insertPlaceholders = insertCols.map(() => '?').join(', ');
   const insertStmt = db.prepare(
@@ -327,6 +333,12 @@ async function reconcileItems(zohoItems, opts = {}) {
       // happily), while `stock` is Getmeds' own working count, which the
       // schema has always insisted cannot go below zero.
       const localStock = Math.max(0, Number(zohoStock) || 0);
+      const cost = item.purchase_rate === undefined || item.purchase_rate === null || item.purchase_rate === ''
+        ? null : Number(item.purchase_rate);
+      // Zoho reports 0 when an item's cost was never filled in (seen live: 193 of 3,588 items), so 0 is
+      // "no cost", not a real ₱0 cost; ROMI then shows as incomplete instead of all profit.
+      const unitCost = cost !== null && Number.isFinite(cost) && cost > 0 ? cost : null;
+      const costParams = withCost ? [unitCost, unitCost] : [];
 
       let existing = item.item_id ? byZohoId.get(String(item.item_id)) : undefined;
       if (!existing && item.sku) existing = bySku.get(item.sku);
@@ -339,8 +351,8 @@ async function reconcileItems(zohoItems, opts = {}) {
         // per-item re-read behaved.
         if (!isActiveFromZoho && existing.is_active) deactivatedCount++;
         await updateStmt.run(...(withTax
-          ? [localStock, zohoStock, zohoPrice, item.item_id || null, isActiveFromZoho, taxId, taxName, taxPct, existing.id]
-          : [localStock, zohoStock, zohoPrice, item.item_id || null, isActiveFromZoho, existing.id]));
+          ? [localStock, zohoStock, zohoPrice, item.item_id || null, isActiveFromZoho, taxId, taxName, taxPct, ...costParams, existing.id]
+          : [localStock, zohoStock, zohoPrice, item.item_id || null, isActiveFromZoho, ...costParams, existing.id]));
         existing.is_active = isActiveFromZoho;
         if (item.item_id) {
           existing.zoho_item_id = item.item_id;
@@ -363,7 +375,8 @@ async function reconcileItems(zohoItems, opts = {}) {
       const insertParams = [
         name, sku, unitPrice, unit, localStock, zohoStock, zohoPrice, item.item_id || null, isActiveFromZoho,
         ...(withTax ? [taxId, taxName, taxPct] : []),
-        ...(withCsp ? [isKnownCspProductName(name) ? 1 : 0] : [])
+        ...(withCsp ? [isKnownCspProductName(name) ? 1 : 0] : []),
+        ...(withCost ? [unitCost] : [])
       ];
       const ins = await insertStmt.run(...insertParams);
       if (ins.changes > 0) {

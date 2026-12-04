@@ -37,9 +37,20 @@ import AdminOverviewMockPage from './pages/admin/AdminOverviewMockPage';
 // KPI SCORECARD (try-out, Oct 21, 2026): NZSD and HRR; only routed when VITE_KPI_SCORECARD=true.
 import KpiScorecardPage from './pages/admin/KpiScorecardPage';
 import InventoryPage from './pages/admin/InventoryPage';
+// Dec 3, 2026: Marketing Activities (MKTG form → email approvals → Zoho Books journals); only routed
+// when VITE_MARKETING_ACTIVITIES=true. The approval page is public: the emailed token is the credential.
+import MarketingListPage from './pages/marketing/MarketingListPage';
+import MarketingFormPage from './pages/marketing/MarketingFormPage';
+import MarketingDetailPage from './pages/marketing/MarketingDetailPage';
+import MaApprovalPage from './pages/marketing/MaApprovalPage';
+import MarketingApproversPage from './pages/admin/MarketingApproversPage';
+// Dec 4, 2026: the Error log — the real problem behind each ERR-XXXXXX reference users are shown.
+import ErrorLogPage from './pages/admin/ErrorLogPage';
 import TestModePage from './pages/TestModePage';
 import ProfilePage from './pages/ProfilePage';
 import SessionLoading from './components/ui/SessionLoading';
+
+const MARKETING_ON = import.meta.env.VITE_MARKETING_ACTIVITIES === 'true';
 
 const ProtectedRoute = ({ children, allowedRoles }) => {
   const { user } = useAuth();
@@ -83,6 +94,9 @@ function App() {
             page rather than a blank screen, since it may still be bookmarked
             or linked from somewhere. */}
         <Route path="/signup" element={<Navigate to="/" replace />} />
+
+        {/* Dec 3, 2026: an approver's emailed link. No login and no app layout: the token is the credential. */}
+        {MARKETING_ON && <Route path="/ma-approval/:token" element={<MaApprovalPage />} />}
 
         <Route element={<Layout />}>
           {/* Sep 2, 2026: was reachable by URL to anyone, signed in or not.
@@ -346,7 +360,20 @@ function App() {
             }
           />
 
+          {/* Dec 3, 2026: Marketing Activities. The server decides who sees which MA. */}
+          {MARKETING_ON && (
+            <>
+              <Route path="/marketing" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><MarketingListPage /></ProtectedRoute>} />
+              <Route path="/marketing/new" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin']}><MarketingFormPage /></ProtectedRoute>} />
+              {/* Dec 4, 2026: the requester edits a returned MA and resubmits it (the server checks it is theirs and returned). */}
+              <Route path="/marketing/:id/edit" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin']}><MarketingFormPage /></ProtectedRoute>} />
+              <Route path="/marketing/:id" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><MarketingDetailPage /></ProtectedRoute>} />
+              <Route path="/admin/marketing-approvers" element={<ProtectedRoute allowedRoles={['admin']}><MarketingApproversPage /></ProtectedRoute>} />
+            </>
+          )}
+
           {/* Admin Routes */}
+          <Route path="/admin/error-log" element={<ProtectedRoute allowedRoles={['admin']}><ErrorLogPage /></ProtectedRoute>} />
           <Route
             path="/admin/users"
             element={

@@ -38,3 +38,6 @@ process.env.DATABASE_URL =
 // webhook.test.js sets a real value itself for the test that covers the
 // authenticated path, which is where that behaviour belongs.
 process.env.ZOHO_WEBHOOK_SECRET = '';
+// Dec 4, 2026: a developer's .env may switch on local file storage for their laptop; tests keep it off
+// (dotenv never overrides a variable already set) unless a test file turns it on itself.
+process.env.LOCAL_FILE_STORAGE = 'false';
