@@ -225,9 +225,18 @@ const MarketingDetailPage = () => {
       case 'for_finance': return { text: 'Approved · waiting for Finance to release it', tone: 'sky', action: can.post_advance ? { tab: 'finance', label: 'Release and post to Zoho' } : null };
       case 'advance_posted': return { text: ma.liquidation_due ? `The activity ended ${fmtDate(ma.end_date)} · liquidation ${ma.liquidation_number} is due` : `Released · liquidate after ${fmtDate(ma.end_date)}`, tone: ma.liquidation_due ? 'red' : 'violet', action: can.submit_liquidation ? { tab: 'liquidation', label: 'File the liquidation' } : null };
       case 'liquidation_submitted': return { text: 'Liquidation filed · waiting for Finance to post it', tone: 'indigo', action: can.post_liquidation ? { tab: 'liquidation', label: 'Post the liquidation' } : null };
-      case 'closed': return { text: 'Closed · both journals are in Zoho Books', tone: 'emerald' };
-      case 'rejected': return { text: 'Rejected · closed for good', tone: 'red' };
-      case 'withdrawn': return { text: 'Withdrawn by the requester', tone: 'slate' };
+      // Dec 4, 2026: a sponsorship paid straight to the sponsored party waits for their receipt.
+      case 'awaiting_receipt': return { text: `Paid to ${ma.bank_account_name || 'the sponsored party'} · waiting for their receipt`, tone: 'violet', action: can.add_receipt ? { tab: 'files', label: 'Upload the receipt' } : null };
+      // Finished: say how it ended, by what the fund was for (not every MKTG has two journals).
+      case 'closed': {
+        const ca = ma.advance_journal_number ? ` (${ma.advance_journal_number})` : '';
+        const liq = liquidation?.journal_number ? ` (${liquidation.journal_number})` : '';
+        if (ma.request_type === 'reimbursement') return { done: 'Completed', text: `Reimbursed ${peso(ma.advance_amount)} · posted in Zoho Books${ca}. No liquidation needed.`, tone: 'emerald' };
+        if (ma.no_liquidation) return { done: 'Completed', text: `Paid to ${ma.bank_account_name || 'the sponsored party'}${ca} · their receipt is in. No liquidation needed.`, tone: 'emerald' };
+        return { done: 'Completed', text: `Advance${ca} and liquidation${liq} are posted in Zoho Books.`, tone: 'emerald' };
+      }
+      case 'rejected': return { done: 'Ended', text: 'Rejected · closed for good', tone: 'red' };
+      case 'withdrawn': return { done: 'Ended', text: 'Withdrawn by the requester', tone: 'slate' };
       default: return { text: statusLabel, tone: 'slate' };
     }
   })();
@@ -628,7 +637,9 @@ const MarketingDetailPage = () => {
     {/* Side panel — where the order page keeps its Conversation */}
     <aside className="mt-6 lg:mt-0 space-y-4 lg:sticky lg:top-4">
       <div className={`rounded-lg border px-4 py-3 ${TONE[next.tone]}`}>
-        <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">Next step</p>
+        <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide opacity-80">
+          {next.done === 'Completed' && <CheckCircle2 className="h-3.5 w-3.5" />}{next.done || 'Next step'}
+        </p>
         <p className="mt-0.5 text-sm font-semibold">{next.text}</p>
         {next.action && (next.action.to ? (
           <Link to={next.action.to} className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-getmeds-blue text-white text-xs font-semibold hover:bg-getmeds-blue-hover">{next.action.label} →</Link>
