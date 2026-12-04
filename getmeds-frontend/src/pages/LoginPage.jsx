@@ -5,6 +5,7 @@ import ErrorMessage from '../components/ui/ErrorMessage';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import { Eye, EyeOff, FlaskConical, ArrowRight } from 'lucide-react';
 import employeeBg from '../assets/employee.jpg';
+import SampleAccountsPicker from '../components/auth/SampleAccountsPicker';
 
 const LoginPage = () => {
   const [email, setEmail] = useState('');
@@ -86,9 +87,23 @@ const LoginPage = () => {
         <div className="w-full max-w-[420px] bg-white rounded-2xl p-6 sm:p-8 md:p-10 shadow-2xl">
           
           <div className="w-full mx-auto">
-            <h2 className="text-2xl sm:text-[26px] font-semibold text-center text-ink-primary">
-              Welcome Back!
-            </h2>
+            {/* Dec 3, 2026: the sample-accounts icon sits at the heading's right edge (local `npm run dev` only;
+                a production build drops it). The heading stays centred. */}
+            {/* z-30 puts this row (and the list that opens from it) above the form below; no transform on the
+                icon's wrapper, since a transform would trap the list's z-index under the password field. */}
+            <div className="relative z-30">
+              <h2 className="text-2xl sm:text-[26px] font-semibold text-center text-ink-primary">
+                Welcome Back!
+              </h2>
+              {import.meta.env.DEV && (
+                <div className="absolute right-0 inset-y-0 flex items-center">
+                  <SampleAccountsPicker
+                    disabled={isLoading}
+                    onPick={(e, p) => { setEmail(e); setPassword(p); setError(null); }}
+                  />
+                </div>
+              )}
+            </div>
             <p className="text-xs sm:text-[14px] text-ink-secondary text-center mt-1.5 mb-6 sm:mb-8">
               We missed you! Please enter your details.
             </p>

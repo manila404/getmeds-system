@@ -1,7 +1,8 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { Toaster } from 'react-hot-toast'
+// Dec 4, 2026: alerts are drawn by Sonner like Ovio's: top-centre, compact cards (src/lib/toast.jsx).
+import { AppToaster } from './lib/toast.jsx'
 import App from './App.jsx'
 import { AuthProvider } from './context/AuthContext.jsx'
 import { DebugProvider } from './context/DebugContext.jsx'
@@ -31,21 +32,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         <DebugProvider>
           <SyncJobsProvider>
             <App />
-            <Toaster
-              position="top-right"
-              containerStyle={{ zIndex: 999999 }}
-              toastOptions={{
-                duration: 4000,
-                style: {
-                  background: '#1E293B',
-                  color: '#fff',
-                  fontSize: '14px',
-                  fontWeight: '500',
-                  padding: '12px 16px',
-                  borderRadius: '8px'
-                }
-              }}
-            />
+            <AppToaster />
           </SyncJobsProvider>
         </DebugProvider>
       </AuthProvider>

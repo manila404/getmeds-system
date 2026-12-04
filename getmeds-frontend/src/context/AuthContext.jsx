@@ -2,6 +2,7 @@ import React, { createContext, useState, useEffect, useContext } from 'react';
 import client from '../api/client';
 import toast from 'react-hot-toast';
 import { roleLabel } from '../constants/roles';
+import { clearAllDrafts } from '../hooks/useFormDraft';
 
 export const AuthContext = createContext();
 
@@ -139,6 +140,9 @@ export const AuthProvider = ({ children }) => {
 
   const logout = () => {
     localStorage.removeItem('token');
+    // Dec 4, 2026: unfinished form entries are kept per browser; signing out removes them (shared
+    // computers). An EXPIRED session (api/client.js on 401) keeps them: that is what they are for.
+    clearAllDrafts();
     setToken(null);
     setUser(null);
   };
