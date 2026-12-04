@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../../hooks/useAuth';
 import { useNotifications } from '../../hooks/useNotifications';
 import { useAlertSounds } from '../../hooks/useAlertSounds';
+import { usePushNotifications } from '../../hooks/usePushNotifications';
+import toast from 'react-hot-toast';
 import { isAlertSoundOn, setAlertSoundOn, playAlertSound, isAlertSoundLocked, onAlertSoundLockChange, unlockAlertSound } from '../../utils/alertSound';
 import NotificationBell from '../ui/NotificationBell';
 import ConfirmDialog from '../ui/ConfirmDialog';
@@ -22,7 +24,10 @@ import {
   Pill,
   Loader2,
   Volume2,
-  VolumeX
+  VolumeX,
+  Smartphone,
+  BellRing,
+  X
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { formatPHT } from '../../utils/dateUtils';
@@ -145,6 +150,8 @@ const Topbar = ({ onToggleSidebar }) => {
   };
 
   const roleKey = (user?.role || '').toLowerCase();
+  const push = usePushNotifications();
+  const showPhonePushToggle = roleKey === 'medrep' || roleKey === 'team_lead';
   const roleBadgeStyle = roleBadgeStyles[roleKey] || 'bg-slate-100 text-slate-800 border-slate-200';
   const hasExceptionAlert = notifications?.some(n => !n.is_read && (n.message?.toLowerCase().includes('exception') || n.message?.toLowerCase().includes('hold')));
 
@@ -385,6 +392,58 @@ const Topbar = ({ onToggleSidebar }) => {
               </div>
 
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                {showPhonePushToggle && (push.isSupported || push.needsIosInstall) && (
+                  <div className="px-3.5 py-2.5 bg-sky-50/70 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Smartphone size={14} className="text-sky-700 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-sky-950 truncate">
+                          Phone notification bar alerts
+                        </p>
+                        <p className="text-[10px] text-sky-800 truncate">
+                          {push.isSubscribed
+                            ? 'Active for held orders on this device'
+                            : push.needsIosInstall
+                              ? 'Add to Home Screen on iPhone first'
+                              : push.permission === 'denied'
+                                ? 'Blocked in browser site settings'
+                                : 'Get alerted even when minimized'}
+                        </p>
+                      </div>
+                    </div>
+                    {!push.needsIosInstall && push.permission !== 'denied' && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {push.isSubscribed ? (
+                          <button
+                            type="button"
+                            disabled={push.isBusy}
+                            onClick={async () => {
+                              const r = await push.sendTestPush();
+                              if (r.ok) toast.success('Test notification sent to this device.');
+                              else if (r.message) toast.error(r.message);
+                            }}
+                            className="px-2 py-1 rounded-md text-[10px] font-semibold bg-white border border-sky-200 text-sky-900 hover:bg-sky-100"
+                          >
+                            Test
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={push.isBusy}
+                            onClick={async () => {
+                              const r = await push.enablePush();
+                              if (r.ok) toast.success('Phone alerts enabled!');
+                              else if (r.message) toast.error(r.message);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[10px] font-semibold bg-getmeds-blue text-white hover:bg-getmeds-blue-dark"
+                          >
+                            <BellRing size={11} /> Enable
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {notifications && notifications.length > 0 ? (
                   notifications.map((n) => {
                     const isException = n.message?.toLowerCase().includes('exception') || n.message?.toLowerCase().includes('hold');

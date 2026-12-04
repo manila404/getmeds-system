@@ -1,5 +1,6 @@
 const db = require('../db/database');
 const deletedDraftPurge = require('../services/deletedDraftPurge');
+const webPushService = require('../services/webPushService');
 
 exports.getAll = async (req, res, next) => {
   try {
@@ -99,5 +100,60 @@ exports.getAttention = async (req, res, next) => {
         server_now: new Date().toISOString(),
       },
     });
+  } catch (err) { next(err); }
+};
+
+/** GET /api/notifications/push/config — VAPID public key + this user's subscription state. */
+exports.getPushConfig = async (req, res, next) => {
+  try {
+    const status = await webPushService.getStatus(req.user.id);
+    res.json({ success: true, data: status });
+  } catch (err) { next(err); }
+};
+
+/** POST /api/notifications/push/subscribe — register a browser/phone PushSubscription. */
+exports.subscribePush = async (req, res, next) => {
+  try {
+    const status = await webPushService.saveSubscription(
+      req.user.id,
+      req.body?.subscription || req.body,
+      req.headers['user-agent'] || ''
+    );
+    res.json({ success: true, data: status });
+  } catch (err) {
+    if (err.status === 400) {
+      return res.status(400).json({ success: false, error: { code: err.code || 'VALIDATION_ERROR', message: err.message } });
+    }
+    next(err);
+  }
+};
+
+/** POST /api/notifications/push/unsubscribe — unregister one or all subscriptions for this user. */
+exports.unsubscribePush = async (req, res, next) => {
+  try {
+    const status = await webPushService.removeSubscription(req.user.id, req.body?.endpoint || null);
+    res.json({ success: true, data: status });
+  } catch (err) { next(err); }
+};
+
+/** POST /api/notifications/push/test — send a test push to this user's registered device(s). */
+exports.testPush = async (req, res, next) => {
+  try {
+    const status = await webPushService.getStatus(req.user.id);
+    if (!status.subscribed) {
+      return res.status(409).json({
+        success: false,
+        error: { code: 'NOT_SUBSCRIBED', message: 'Enable Phone Alerts on this device first before sending a test.' }
+      });
+    }
+    const result = await webPushService.sendToUserIds([req.user.id], {
+      title: 'Getmeds Hub Alerts Active',
+      body: 'You will receive a phone notification bar alert whenever one of your orders is placed on hold.',
+      tag: 'getmeds-push-test',
+      renotify: true,
+      url: '/orders',
+      eventType: 'PUSH_TEST',
+    });
+    res.json({ success: true, data: result });
   } catch (err) { next(err); }
 };

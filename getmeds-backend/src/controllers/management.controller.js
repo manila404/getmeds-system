@@ -636,3 +636,241 @@ exports.releaseCaterOrder = async (req, res, next) => {
     });
   } catch (err) { next(err); }
 };
+
+/**
+ * Dec 4, 2026: GET /api/management/alerts — live list of active orders that are
+ * currently ON HOLD or RETURNED TO MANAGEMENT, with each order's current
+ * Management caterer (`management_catered` / `catered_by_me`) so managers can see
+ * right away when something they catered is held or returned to them.
+ */
+exports.getManagementAlerts = async (req, res, next) => {
+  try {
+    const scope = await loadScope(req.user);
+    const { sql: scopeClause, params: scopeParams } = scopeSql(scope, 'o');
+    const hasStockHold = await hasColumn('orders', 'stock_hold_at');
+
+    const whereParts = [
+      "o.getmeds_order_id NOT LIKE 'ZOHO-%'",
+      'o.draft_cancelled_at IS NULL',
+      "o.status NOT IN ('completed', 'cancelled', 'deleted')",
+    ];
+    if (scopeClause) whereParts.push(scopeClause);
+
+    const stockHoldExpr = hasStockHold
+      ? "(o.status = 'draft' AND o.stock_hold_at IS NOT NULL)"
+      : 'FALSE';
+    const stockHoldCols = hasStockHold
+      ? 'o.stock_hold_at, o.stock_hold_reason, o.stock_hold_item,'
+      : 'NULL AS stock_hold_at, NULL AS stock_hold_reason, NULL AS stock_hold_item,';
+
+    const rows = await db.prepare(`
+      SELECT o.id, o.getmeds_order_id, o.status, o.total_amount, o.exception_reason,
+             o.updated_at, o.submitted_at,
+             ${stockHoldCols}
+             c.name AS customer_name,
+             u.name AS medrep_name,
+             d.tracking_number,
+             mc.mgmt_cater_event, mc.mgmt_cater_by_id, mc.mgmt_cater_by, mc.mgmt_cater_at,
+             dh.event_type AS dispatch_hold_event, dh.actor_name AS dispatch_hold_by,
+             dh.created_at AS dispatch_hold_at, dh.metadata AS dispatch_hold_meta, dh.notes AS dispatch_hold_notes,
+             th.event_type AS tracking_hold_event, th.actor_name AS tracking_hold_by,
+             th.created_at AS tracking_hold_at, th.metadata AS tracking_hold_meta, th.notes AS tracking_hold_notes,
+             rx.event_type AS rx_event, rx.actor_name AS rx_by,
+             rx.created_at AS rx_at, rx.metadata AS rx_meta, rx.notes AS rx_notes,
+             lh.event_type AS status_hold_event, lh.actor_name AS status_hold_by,
+             lh.created_at AS status_hold_at, lh.metadata AS status_hold_meta, lh.notes AS status_hold_notes,
+             sb.actor_name AS sent_back_by, sb.created_at AS sent_back_at, sb.metadata AS sent_back_meta,
+             ret.event_type AS return_event, ret.actor_name AS return_by,
+             ret.created_at AS return_at, ret.notes AS return_notes
+        FROM orders o
+        LEFT JOIN customers c ON o.customer_id = c.id
+        LEFT JOIN users u ON o.medrep_id = u.id
+        LEFT JOIN dispatch_records d ON o.id = d.order_id
+        LEFT JOIN LATERAL (
+          SELECT m.event_type AS mgmt_cater_event, m.actor_id AS mgmt_cater_by_id,
+                 m.actor_name AS mgmt_cater_by, m.created_at AS mgmt_cater_at
+            FROM order_events m
+           WHERE m.order_id = o.id AND m.event_type IN ('MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED')
+           ORDER BY m.id DESC LIMIT 1
+        ) mc ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.event_type, e.actor_name, e.created_at, e.metadata, e.notes
+            FROM order_events e
+           WHERE e.order_id = o.id AND e.event_type IN ('DISPATCH_HOLD', 'DISPATCH_HOLD_LIFTED')
+           ORDER BY e.id DESC LIMIT 1
+        ) dh ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.event_type, e.actor_name, e.created_at, e.metadata, e.notes
+            FROM order_events e
+           WHERE e.order_id = o.id AND e.event_type IN ('TRACKING_ON_HOLD', 'TRACKING_HOLD_RELEASED', 'DISPATCH_TRACKING_ADDED')
+           ORDER BY e.id DESC LIMIT 1
+        ) th ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.event_type, e.actor_name, e.created_at, e.metadata, e.notes
+            FROM order_events e
+           WHERE e.order_id = o.id AND e.event_type IN ('RX_VERIFIED', 'RX_REJECTED', 'RX_RESUBMITTED', 'RX_RE_REVIEWED', 'RX_NOT_REQUIRED')
+           ORDER BY e.id DESC LIMIT 1
+        ) rx ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.event_type, e.actor_name, e.created_at, e.metadata, e.notes
+            FROM order_events e
+           WHERE e.order_id = o.id AND e.event_type IN ('FINANCE_REJECTED', 'MANAGEMENT_REJECTED', 'EXCEPTION_SET')
+           ORDER BY e.id DESC LIMIT 1
+        ) lh ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.actor_name, e.created_at, e.metadata
+            FROM order_events e
+           WHERE e.order_id = o.id AND e.event_type = 'MANAGEMENT_SENT_BACK'
+           ORDER BY e.id DESC LIMIT 1
+        ) sb ON TRUE
+        LEFT JOIN LATERAL (
+          SELECT e.event_type, e.actor_name, e.created_at, e.notes
+            FROM order_events e
+           WHERE e.order_id = o.id
+             AND (
+               e.event_type IN ('STOCK_RELEASED', 'DRAFT_RESTORED')
+               OR (e.event_type IN ('ORDER_RESUBMITTED', 'ORDER_RESUMED') AND e.new_status = 'pending_management_approval')
+             )
+           ORDER BY e.id DESC LIMIT 1
+        ) ret ON TRUE
+       WHERE ${whereParts.join(' AND ')}
+         AND (
+           o.status IN ('on_hold', 'exception')
+           OR ${stockHoldExpr}
+           OR dh.event_type = 'DISPATCH_HOLD'
+           OR (th.event_type = 'TRACKING_ON_HOLD' AND d.tracking_number IS NULL)
+           OR rx.event_type = 'RX_REJECTED'
+           OR (o.status = 'pending_management_approval' AND (ret.event_type IS NOT NULL OR sb.created_at IS NOT NULL))
+         )
+       ORDER BY o.updated_at DESC, o.id DESC
+       LIMIT 100
+    `).all(...scopeParams);
+
+    const parseMeta = (raw) => {
+      if (!raw) return {};
+      try { return JSON.parse(raw); } catch { return {}; }
+    };
+
+    const viewerId = Number(req.user?.id);
+    const items = rows.map((r) => {
+      const management_catered = r.mgmt_cater_event === 'MANAGEMENT_CATERED'
+        ? { by: r.mgmt_cater_by, by_id: r.mgmt_cater_by_id, at: r.mgmt_cater_at }
+        : null;
+      const catered_by_me = Boolean(management_catered && Number(management_catered.by_id) === viewerId);
+
+      const isStatusHold = ['on_hold', 'exception'].includes(r.status);
+      const isStockHold = Boolean(r.status === 'draft' && r.stock_hold_at);
+      const isDispatchHold = r.dispatch_hold_event === 'DISPATCH_HOLD';
+      const isTrackingHold = r.tracking_hold_event === 'TRACKING_ON_HOLD' && !r.tracking_number;
+      const isRxRejected = r.rx_event === 'RX_REJECTED';
+      const isHold = isStatusHold || isStockHold || isDispatchHold || isTrackingHold || isRxRejected;
+
+      let hold_source = null;
+      let badge_label = 'Returned to Mgmt';
+      let reason = null;
+      let actor_name = null;
+      let alert_at = r.updated_at;
+
+      if (isHold) {
+        if (isStatusHold) {
+          const ev = r.status_hold_event;
+          if (ev === 'FINANCE_REJECTED') {
+            hold_source = 'finance';
+            badge_label = 'Finance Hold';
+          } else if (ev === 'MANAGEMENT_REJECTED') {
+            hold_source = 'management';
+            badge_label = 'Management Hold';
+          } else if (r.status === 'exception' || ev === 'EXCEPTION_SET') {
+            hold_source = 'exception';
+            badge_label = 'Exception';
+          } else {
+            hold_source = 'on_hold';
+            badge_label = 'On Hold';
+          }
+          const meta = parseMeta(r.status_hold_meta);
+          reason = r.exception_reason || meta.reason || r.status_hold_notes || null;
+          actor_name = r.status_hold_by || null;
+          alert_at = r.status_hold_at || r.updated_at;
+        } else if (isDispatchHold) {
+          hold_source = 'dispatch';
+          badge_label = 'Dispatch Hold';
+          const meta = parseMeta(r.dispatch_hold_meta);
+          reason = meta.reason || r.dispatch_hold_notes || null;
+          actor_name = r.dispatch_hold_by || null;
+          alert_at = r.dispatch_hold_at || r.updated_at;
+        } else if (isTrackingHold) {
+          hold_source = 'tracking';
+          badge_label = 'Tracking Hold';
+          const meta = parseMeta(r.tracking_hold_meta);
+          reason = meta.reason || r.tracking_hold_notes || null;
+          actor_name = r.tracking_hold_by || null;
+          alert_at = r.tracking_hold_at || r.updated_at;
+        } else if (isStockHold) {
+          hold_source = 'stock';
+          badge_label = 'Stock Hold';
+          reason = [r.stock_hold_item, r.stock_hold_reason].filter(Boolean).join(': ') || null;
+          alert_at = r.stock_hold_at || r.updated_at;
+        } else if (isRxRejected) {
+          hold_source = 'rx';
+          badge_label = 'Rx Rejected';
+          const meta = parseMeta(r.rx_meta);
+          reason = meta.reason || r.rx_notes || null;
+          actor_name = r.rx_by || null;
+          alert_at = r.rx_at || r.updated_at;
+        }
+      } else {
+        const retEv = r.return_event;
+        if (retEv === 'STOCK_RELEASED') badge_label = 'Stock Back · Returned';
+        else if (retEv === 'DRAFT_RESTORED') badge_label = 'Draft Restored';
+        else badge_label = 'Returned to Mgmt';
+
+        const sbMeta = parseMeta(r.sent_back_meta);
+        reason = r.return_notes || (sbMeta.reason ? `Was sent back: ${sbMeta.reason}` : null) || 'Returned for Management review';
+        actor_name = r.return_by || r.medrep_name || null;
+        alert_at = r.return_at || r.submitted_at || r.updated_at;
+      }
+
+      return {
+        order_id: r.id,
+        getmeds_order_id: r.getmeds_order_id,
+        customer_name: r.customer_name,
+        medrep_name: r.medrep_name,
+        total_amount: Number(r.total_amount) || 0,
+        status: r.status,
+        kind: isHold ? 'on_hold' : 'returned_to_management',
+        hold_source,
+        badge_label,
+        reason,
+        actor_name,
+        alert_at,
+        management_catered,
+        catered_by_me,
+      };
+    });
+
+    items.sort((a, b) => {
+      if (a.catered_by_me !== b.catered_by_me) return a.catered_by_me ? -1 : 1;
+      return Date.parse(b.alert_at || 0) - Date.parse(a.alert_at || 0);
+    });
+
+    const onHold = items.filter((i) => i.kind === 'on_hold');
+    const returned = items.filter((i) => i.kind === 'returned_to_management');
+    const mine = items.filter((i) => i.catered_by_me);
+
+    res.json({
+      success: true,
+      data: {
+        items,
+        counts: {
+          total: items.length,
+          on_hold: onHold.length,
+          returned: returned.length,
+          mine_total: mine.length,
+          mine_on_hold: mine.filter((i) => i.kind === 'on_hold').length,
+          mine_returned: mine.filter((i) => i.kind === 'returned_to_management').length,
+        },
+        server_now: new Date().toISOString(),
+      },
+    });
+  } catch (err) { next(err); }
+};
