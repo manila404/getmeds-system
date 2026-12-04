@@ -130,7 +130,10 @@ describe('Marketing Activities', () => {
     expect(long.status).toBe(400);
     expect(long.body.error.message).toMatch(/500/);
     expect((await file({ ...FORM, end_date: '2026-12-01' })).status).toBe(400);
-    expect((await file({ ...FORM, roi_items: [] })).status).toBe(400);
+    // Dec 4, 2026: products under Expected Return are optional; the ROMI just has nothing to work on.
+    const noProducts = await file({ ...FORM, roi_items: [] });
+    expect(noProducts.status).toBe(200);
+    expect(noProducts.body.data.ma.roi_items).toEqual([]);
     expect((await file({ ...FORM, activity_types: [] })).status).toBe(400);
   });
 

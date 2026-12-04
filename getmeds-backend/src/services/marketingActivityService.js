@@ -1057,7 +1057,7 @@ async function validateForm(body) {
     const discount = pct100(p && p.discount_pct, `Return on investment row ${i + 1}: discount`);
     return { product, product_id: productId, sku: str(p && p.sku, 100) || null, price: price === null ? null : round2(price), qty, discount_pct: discount };
   }, 'Return on investment');
-  if (!roi.length) fail(400, 'VALIDATION_ERROR', 'Add at least one product under Expected Return on Investment.');
+  // Dec 4, 2026: products under Expected Return are optional (the ROMI then shows as incomplete).
   // Snapshot each product's list price, VAT and cost as of filing (kept with the MKTG for the record).
   const byId = await productsById(roi.map((r) => r.product_id));
   for (const [i, r] of roi.entries()) {
