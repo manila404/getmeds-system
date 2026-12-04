@@ -1107,7 +1107,10 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
    */
   const handleUpdateItemField = (index, field, value) => {
     if (field === 'quantity' && !/^\d*$/.test(value)) return;
-    if ((field === 'rate' || field === 'discount') && !/^\d*\.?\d{0,2}$/.test(value)) return;
+    // Dec 4, 2026: a price can carry up to 6 decimals (158.33333 x 240 = 38,000.00 — Zoho keeps the
+    // rate as typed and rounds only the line total, see SO-70707); a discount stays at 2.
+    if (field === 'rate' && !/^\d*\.?\d{0,6}$/.test(value)) return;
+    if (field === 'discount' && !/^\d*\.?\d{0,2}$/.test(value)) return;
     // Sep 18, 2026: matches the backend's own cap (orders.controller.js).
     if (field === 'priceRemark' && value.length > 300) return;
     setItems((rows) => rows.map((row, i) => (i === index ? { ...row, [field]: value } : row)));

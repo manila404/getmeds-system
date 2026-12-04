@@ -780,7 +780,8 @@ const OrderDetailPage = () => {
   // so the only way to correct a price was to cancel and re-raise the order.
   // Same keystroke rule as the order form: keep what is typed, settle on blur.
   const updateDraftMoney = (index, field, value) => {
-    if (!/^\d*\.?\d{0,2}$/.test(value)) return;
+    // Dec 4, 2026: price up to 6 decimals (e.g. 158.33333), discount 2 — see OrderForm.jsx.
+    if (!(field === 'rate' ? /^\d*\.?\d{0,6}$/ : /^\d*\.?\d{0,2}$/).test(value)) return;
     setDraftItems((rows) => rows.map((row, i) => (i === index ? { ...row, [field]: value } : row)));
   };
 
