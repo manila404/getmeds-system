@@ -18,13 +18,20 @@ import { errText } from '../marketing/maShared';
  * step you do not want. Each department is matched to a sub-division by name; change it on the right.
  * "Preview" shows exactly who would approve a request from a chosen person (backend
  * services/maApprovalChain.js does the work).
+ *
+ * Dec 4, 2026: each step can be limited to who files (MedRep, Team Lead, Head, others), so one route
+ * covers all levels, e.g. a Head's request goes to the Division approver (User Management's
+ * Management (Approval)) instead of the Team Lead / Head steps.
  */
+const LEVELS = [['salesperson', 'MedRep'], ['team_lead', 'Team Lead'], ['head', 'Head'], ['other', 'Others']];
+const LEVEL_NAME = Object.fromEntries(LEVELS);
 const DEFAULT = '*';
 const input = 'w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-getmeds-blue';
-const blank = () => ({ kind: 'fixed', label: 'Final approval', approver_name: '', approver_email: '' });
+const blank = () => ({ kind: 'fixed', label: 'Final approval', approver_name: '', approver_email: '', applies_to: [] });
 const KIND_HINT = {
   team_lead: "Filled in per requester: their Team Lead (account setting, else the Team Lead over their territory). Skipped when they have none.",
-  head: "Filled in per requester: the Head of their sub-division in User Management, or of this department's sub-division. Skipped when the requester is the Head."
+  head: "Filled in per requester: the Head of their sub-division in User Management, or of this department's sub-division. Skipped when the requester is the Head.",
+  division_approver: "Filled in per requester: their sub-division's approver under Management (Approval) in User Management. Useful when a Head files."
 };
 
 const MarketingApproversPage = () => {
@@ -43,7 +50,8 @@ const MarketingApproversPage = () => {
   const [previewUser, setPreviewUser] = useState('');
 
   const saved = useMemo(() => (data?.routes?.[dept] || []).map((s) => ({
-    kind: s.kind, label: s.label, approver_name: s.approver_name || '', approver_email: s.approver_email || ''
+    kind: s.kind, label: s.label, approver_name: s.approver_name || '', approver_email: s.approver_email || '',
+    applies_to: s.applies_to || []
   })), [data, dept]);
   useEffect(() => { setSteps(saved); }, [saved]);
   const dirty = JSON.stringify(steps) !== JSON.stringify(saved);
@@ -68,6 +76,14 @@ const MarketingApproversPage = () => {
   if (isError) return <p className="p-6 text-sm text-red-700">{errText(error, 'Could not load the approvers.')}</p>;
 
   const edit = (i, k) => (e) => setSteps((s) => s.map((x, j) => (j === i ? { ...x, [k]: e.target.value } : x)));
+  // Empty = everyone. Turning the last one off means everyone again.
+  const toggleLevel = (i, lv) => setSteps((s) => s.map((x, j) => {
+    if (j !== i) return x;
+    const all = LEVELS.map(([k]) => k);
+    const cur = x.applies_to && x.applies_to.length ? x.applies_to : all;
+    const next = cur.includes(lv) ? cur.filter((l) => l !== lv) : [...cur, lv];
+    return { ...x, applies_to: next.length === all.length || next.length === 0 ? [] : all.filter((l) => next.includes(l)) };
+  }));
   const move = (i, d) => setSteps((s) => { const n = [...s]; const t = n[i + d]; if (!t) return s; n[i + d] = n[i]; n[i] = t; return n; });
   const has = (d) => (data.routes[d] || []).length > 0;
   const map = data.department_map || {};
@@ -75,10 +91,12 @@ const MarketingApproversPage = () => {
   const cur = dept === DEFAULT ? null : map[dept];
 
   const autofill = () => {
-    const fixed = steps.filter((s) => s.kind === 'fixed');
+    const fixed = steps.filter((s) => s.kind === 'fixed').map((s) => ({ ...s, applies_to: [] }));
+    // MedRep: Team Lead → Head → final. Team Lead: Head → final. Head: Division approver → final.
     setSteps([
-      { kind: 'team_lead', label: 'DSM / Team Lead', approver_name: '', approver_email: '' },
-      { kind: 'head', label: 'Head', approver_name: '', approver_email: '' },
+      { kind: 'team_lead', label: 'DSM / Team Lead', approver_name: '', approver_email: '', applies_to: ['salesperson'] },
+      { kind: 'head', label: 'Head', approver_name: '', approver_email: '', applies_to: ['salesperson', 'team_lead', 'other'] },
+      { kind: 'division_approver', label: 'Division approver', approver_name: '', approver_email: '', applies_to: ['head'] },
       ...(fixed.length ? fixed : [blank()])
     ]);
     toast.success('Filled in from the team structure. Remove any step you do not want, then Save.');
@@ -162,11 +180,12 @@ const MarketingApproversPage = () => {
                       <select className={input} value={s.kind} onChange={edit(i, 'kind')}>
                         <option value="team_lead">Team Lead (auto)</option>
                         <option value="head">Head (auto)</option>
+                        <option value="division_approver">Div. approver (auto)</option>
                         <option value="fixed">A set person</option>
                       </select>
                     </label>
                     <label className="text-xs font-semibold">Step name<input className={input} value={s.label} onChange={edit(i, 'label')} maxLength={80}
-                      placeholder={s.kind === 'team_lead' ? 'DSM / Team Lead' : s.kind === 'head' ? 'Head' : 'Final approval'} /></label>
+                      placeholder={s.kind === 'team_lead' ? 'DSM / Team Lead' : s.kind === 'head' ? 'Head' : s.kind === 'division_approver' ? 'Division approver' : 'Final approval'} /></label>
                     {s.kind === 'fixed' ? (
                       <>
                         <label className="text-xs font-semibold">Name<input className={input} value={s.approver_name} onChange={edit(i, 'approver_name')} maxLength={120} /></label>
@@ -175,6 +194,19 @@ const MarketingApproversPage = () => {
                     ) : (
                       <p className="sm:col-span-2 text-xs text-ink-secondary self-end pb-1.5">{KIND_HINT[s.kind]}</p>
                     )}
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-semibold text-ink-secondary">Used when filed by</span>
+                    {LEVELS.map(([lv, name]) => {
+                      const on = !s.applies_to || !s.applies_to.length || s.applies_to.includes(lv);
+                      return (
+                        <button key={lv} type="button" onClick={() => toggleLevel(i, lv)} aria-pressed={on}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${on ? 'border-getmeds-blue bg-sky-50 text-getmeds-blue' : 'border-slate-200 bg-white text-slate-400 line-through'}`}>
+                          {name}
+                        </button>
+                      );
+                    })}
+                    {(!s.applies_to || !s.applies_to.length) && <span className="text-[11px] text-ink-secondary">(everyone)</span>}
                   </div>
                 </div>
               ))}
@@ -205,6 +237,7 @@ const MarketingApproversPage = () => {
             {preview.data && !preview.isFetching && (
               <div className="mt-3">
                 <p className="text-xs text-ink-secondary">
+                  Files as <span className="font-semibold text-ink-primary">{LEVEL_NAME[preview.data.level] || preview.data.level}</span>.{' '}
                   {preview.data.placed_in
                     ? `${preview.data.requester.name} is in ${preview.data.placed_in.sub_division} (${preview.data.placed_in.as.replace('_', ' ')}).`
                     : `${preview.data.requester.name} is not in the team structure; the Head comes from ${preview.data.department}'s sub-division.`}

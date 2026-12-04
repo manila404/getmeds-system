@@ -174,7 +174,7 @@ function emailHtml(heading, lines, button) {
 /** Email + in-app notice to the requester. Never throws: a notice must not undo the step it reports. */
 async function tellRequester(ma, subject, text) {
   try {
-    const u = await db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(ma.requester_id);
+    const u = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(ma.requester_id);
     await inApp([ma.requester_id], text, ma.id, 'MA_UPDATE');
     if (u && u.email) {
       await sendMail({
@@ -826,9 +826,11 @@ async function teamOptions(user) {
 // ─── Approval routes (Admin) ────────────────────────────────────────────────
 
 async function getRoutes() {
-  const rows = await db.prepare('SELECT department, step_order, label, kind, approver_name, approver_email FROM ma_route_steps ORDER BY department, step_order').all();
+  const rows = await db.prepare('SELECT department, step_order, label, kind, approver_name, approver_email, applies_to FROM ma_route_steps ORDER BY department, step_order').all();
   const routes = {};
-  for (const r of rows) (routes[r.department] = routes[r.department] || []).push(r);
+  for (const r of rows) {
+    (routes[r.department] = routes[r.department] || []).push({ ...r, applies_to: r.applies_to ? r.applies_to.split(',') : [] });
+  }
   const f = await journalFields();
   // Dec 4, 2026: the team structure, for the department → sub-division match and the Head step.
   const chans = await chain.channels();
@@ -866,6 +868,7 @@ async function previewRoute(department, userId) {
     requester: { id: u.id, name: u.name, role: u.role },
     department: dept,
     placed_in: place ? { sub_division: place.channel.label, as: place.as } : null,
+    level: chain.levelOf(u, place),
     steps: steps.map((s) => ({ label: s.label, name: s.name, email: s.email, skip: s.skip, source: s.source || null })),
     problem
   };
@@ -884,20 +887,25 @@ async function setRoute(user, department, steps) {
   if (!Array.isArray(steps)) fail(400, 'VALIDATION_ERROR', 'Steps must be a list.');
   if (steps.length > 8) fail(400, 'VALIDATION_ERROR', 'At most 8 approval steps.');
   const clean = steps.map((s, i) => {
-    const kind = s.kind === 'team_lead' || s.kind === 'head' ? s.kind : 'fixed';
-    const label = str(s.label, 80) || (kind === 'team_lead' ? 'DSM / Team Lead' : kind === 'head' ? 'Head' : `Approver ${i + 1}`);
+    const kind = ['team_lead', 'head', 'division_approver'].includes(s.kind) ? s.kind : 'fixed';
+    const label = str(s.label, 80) || (kind === 'team_lead' ? 'DSM / Team Lead' : kind === 'head' ? 'Head'
+      : kind === 'division_approver' ? 'Division approver' : `Approver ${i + 1}`);
+    // Who the step is for; all four (or none) = everyone, stored as NULL.
+    const levels = Array.isArray(s.applies_to) ? [...new Set(s.applies_to.filter((l) => chain.LEVELS.includes(l)))] : [];
+    if (Array.isArray(s.applies_to) && s.applies_to.length && !levels.length) fail(400, 'VALIDATION_ERROR', `Step ${i + 1}: choose who it is for.`);
+    const appliesTo = levels.length && levels.length < chain.LEVELS.length ? chain.LEVELS.filter((l) => levels.includes(l)).join(',') : null;
     const name = kind === 'fixed' ? str(s.approver_name, 120) : null;
     const email = kind === 'fixed' ? lower(s.approver_email) : null;
     if (kind === 'fixed' && !name) fail(400, 'VALIDATION_ERROR', `Step ${i + 1}: the approver's name is required.`);
     if (kind === 'fixed' && !emailOk(email)) fail(400, 'VALIDATION_ERROR', `Step ${i + 1}: "${s.approver_email || ''}" is not a valid email.`);
-    return { order: i + 1, label, kind, name, email };
+    return { order: i + 1, label, kind, name, email, appliesTo };
   });
   await db.transaction(async () => {
     await db.prepare('DELETE FROM ma_route_steps WHERE department = ?').run(dept);
     const ins = db.prepare(
-      'INSERT INTO ma_route_steps (department, step_order, label, kind, approver_name, approver_email, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO ma_route_steps (department, step_order, label, kind, approver_name, approver_email, applies_to, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
-    for (const s of clean) await ins.run(dept, s.order, s.label, s.kind, s.name, s.email, user.id, nowIso());
+    for (const s of clean) await ins.run(dept, s.order, s.label, s.kind, s.name, s.email, s.appliesTo, user.id, nowIso());
   })();
   return getRoutes();
 }
@@ -922,7 +930,11 @@ async function buildSteps(requester, department) {
       }
     }
   };
+  // Dec 4, 2026: a step limited to some requesters is left out for the others.
+  await structure();
+  const level = chain.levelOf(requester, place);
   for (const r of route) {
+    if (r.applies_to && !r.applies_to.split(',').includes(level)) continue;
     let name = r.approver_name;
     let email = r.approver_email;
     let skip = null;
@@ -935,6 +947,9 @@ async function buildSteps(requester, department) {
       await structure();
       const h = await chain.headFor(requester, department, place, chans);
       if (h.missing) skip = h.missing; else { name = h.name; email = h.email; source = h.source; }
+    } else if (r.kind === 'division_approver') {
+      const a = await chain.divisionApproverFor(requester, department, place, chans);
+      if (a.missing) skip = a.missing; else { name = a.name; email = a.email; source = a.source; }
     }
     if (!skip && lower(email) === lower(requester.email)) skip = "The requester's own step.";
     else if (!skip && seen.has(lower(email))) skip = 'Same approver as an earlier step.';
@@ -942,8 +957,13 @@ async function buildSteps(requester, department) {
     const user = email ? await db.prepare('SELECT id FROM users WHERE lower(email) = ? AND is_active = 1').get(lower(email)) : null;
     out.push({ label: r.label, name: name || null, email: email ? lower(email) : null, user_id: user ? user.id : null, skip, source });
   }
+  if (!out.length) {
+    fail(400, 'NO_ROUTE', `No approval step is set for a ${LEVEL_LABEL[level] || level}'s request in ${department}. Ask Admin to check Marketing approvers.`);
+  }
+  out.level = level;
   return out;
 }
+const LEVEL_LABEL = { salesperson: 'MedRep', team_lead: 'Team Lead', head: 'Head', other: 'staff' };
 
 // ─── Filing ─────────────────────────────────────────────────────────────────
 
@@ -1113,7 +1133,7 @@ async function insertSteps(maId, round, steps) {
 async function create(user, body) {
   if (!FILERS.includes(role(user))) fail(403, 'FORBIDDEN', 'Your role cannot file a Marketing Activity.');
   const f = await validateForm(body);
-  const requester = await db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(user.id);
+  const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(user.id);
   f.personnel_in_charge = requester.name; // Dec 4, 2026: the person in charge is the requester
   const steps = await buildSteps(requester, f.department);
 
@@ -1171,7 +1191,7 @@ async function resubmit(user, id, body) {
   if (!canActAsRequester(user, ma)) fail(403, 'FORBIDDEN', 'Only the requester can resubmit it.');
   if (ma.status !== 'returned') fail(409, 'NOT_RETURNED', 'Only a Marketing Activity returned for revision can be edited and resubmitted.');
   const f = await validateForm(body);
-  const requester = await db.prepare('SELECT id, name, email FROM users WHERE id = ?').get(ma.requester_id);
+  const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(ma.requester_id);
   f.personnel_in_charge = requester.name;
   const steps = await buildSteps(requester, f.department);
   const note = str((body || {}).resubmit_note, 1000) || null;

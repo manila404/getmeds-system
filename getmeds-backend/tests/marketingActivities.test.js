@@ -827,6 +827,45 @@ describe('Marketing Activities', () => {
       const pvHead = await request(app).get(`/api/marketing/routes/preview?department=STC&user_id=${headId}`).set(auth(admin));
       expect(pvHead.body.data.steps[1].skip).toBe("The requester's own step.");
       expect((await request(app).get('/api/marketing/routes/people').set(auth(admin))).body.data.length).toBeGreaterThan(0);
+
+      // 5. Steps by who files, and the sub-division's approver (Management (Approval) in User Management).
+      const veroId = await mk('Veronica Approver', 'veronica.ma@getmeds.ph', 'management');
+      await db.prepare("INSERT INTO sales_channel_approvers (channel_id, name, user_id, sort_order) VALUES (?, 'Veronica', ?, 1)").run(ch, veroId);
+      const lv = await request(app).put('/api/marketing/routes').set(auth(admin)).send({ department: '*', steps: [
+        { kind: 'team_lead', label: 'Team Lead', applies_to: ['salesperson'] },
+        { kind: 'head', label: 'Head', applies_to: ['salesperson', 'team_lead'] },
+        { kind: 'division_approver', label: 'Division approver', applies_to: ['head'] },
+        { kind: 'fixed', label: 'Final approval', approver_name: 'Naresh', approver_email: 'naresh@example.com', applies_to: ['salesperson', 'team_lead', 'head', 'other'] }] });
+      expect(lv.status).toBe(200);
+      expect(lv.body.data.routes['*'].map((x) => x.applies_to)).toEqual([['salesperson'], ['salesperson', 'team_lead'], ['head'], []]);
+      const chainOf = async (uid) => (await request(app).get(`/api/marketing/routes/preview?department=STC&user_id=${uid}`).set(auth(admin))).body.data;
+      const asRep = await chainOf(mariaId);
+      expect(asRep.level).toBe('salesperson');
+      expect(asRep.steps.map((x) => x.name)).toEqual(['Honey Lead', 'Javed Head', 'Naresh']);
+      const asLead = await chainOf(leadId);
+      expect(asLead.level).toBe('team_lead');
+      expect(asLead.steps.map((x) => x.label)).toEqual(['Head', 'Final approval']); // no Team Lead step at all
+      const asHead = await chainOf(headId);
+      expect(asHead.level).toBe('head');
+      expect(asHead.steps.map((x) => [x.label, x.name, x.source])).toEqual([
+        ['Division approver', 'Veronica Approver', 'Approver of STC (Management)'], ['Final approval', 'Naresh', null]]);
+      // Filing for real follows the same chain.
+      const headTok = await (async () => {
+        await db.prepare("UPDATE users SET password_hash = (SELECT password_hash FROM users WHERE email = 'medrep@getmeds.ph') WHERE id = ?").run(headId);
+        return loginAs('javed.ma@getmeds.ph');
+      })();
+      const byHead = await file({ ...FORM, department: 'STC' }, headTok);
+      expect(byHead.status).toBe(200);
+      expect(byHead.body.data.steps.map((x) => x.approver_name)).toEqual(['Veronica Approver', 'Naresh']);
+      // A level with no step at all is refused plainly.
+      await request(app).put('/api/marketing/routes').set(auth(admin)).send({ department: '*', steps: [{ kind: 'team_lead', label: 'Team Lead', applies_to: ['salesperson'] }] });
+      const none = await file({ ...FORM, department: 'STC' }, headTok);
+      expect(none.status).toBe(400);
+      expect(none.body.error.message).toMatch(/No approval step is set for a Head's request/);
+      await db.prepare('DELETE FROM sales_channel_approvers WHERE channel_id = ?').run(ch);
+      await db.prepare('DELETE FROM ma_requests').run();
+      await db.prepare('DELETE FROM notifications WHERE recipient_id = ?').run(veroId);
+      await db.prepare('DELETE FROM users WHERE id = ?').run(veroId);
     } finally {
       await db.prepare("DELETE FROM user_salespersons WHERE salesperson = 'STC | MARIA TEST'").run();
       await db.prepare('DELETE FROM sales_territories WHERE manager_id = ?').run(mg);

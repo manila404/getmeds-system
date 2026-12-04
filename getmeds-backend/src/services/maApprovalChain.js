@@ -17,7 +17,11 @@
  *               else the Team Lead over the territory they hold
  *   head        the Head of the requester's sub-division; when the requester is not in the structure,
  *               the Head of the sub-division their DEPARTMENT maps to (below)
+ *   division_approver  Dec 4, 2026: the requester's sub-division approver from User Management's
+ *               "Management (Approval)" (who approves that sub-division's orders); first with an account
  *   fixed       a named person (name + email)
+ * Each step can be limited to who files (LEVELS): a MedRep (salesperson), a Team Lead, a Head, or
+ * anyone else; steps for other levels are left out of that request entirely.
  * A step that would be the requester themselves, or repeats an earlier approver, is skipped
  * (marketingActivityService.buildSteps), so a Team Lead filing skips the Team Lead step, and so on.
  *
@@ -82,6 +86,33 @@ async function placement(userId, chans) {
   const h = list.find((c) => c.head && c.head.user_id === userId);
   if (h) return { channel: h, team_lead: null, as: 'head' };
   return null;
+}
+
+/** Who is filing, for steps limited to a level: salesperson / team_lead / head / other. */
+const LEVELS = ['salesperson', 'team_lead', 'head', 'other'];
+function levelOf(requester, place) {
+  if (place) return place.as;
+  if (lower(requester.role) === 'team_lead') return 'team_lead';
+  if (lower(requester.role) === 'medrep') return 'salesperson';
+  return 'other';
+}
+
+/** The sub-division's approver (Management (Approval) in User Management), first with an account. */
+async function divisionApproverFor(requester, department, place, chans) {
+  let channel = place ? place.channel : null;
+  if (!channel) {
+    const map = await departmentMap([department], chans);
+    const m = map[department];
+    channel = m && m.channel_id ? (chans || await channels()).find((x) => x.id === m.channel_id) : null;
+  }
+  if (!channel) return { missing: `The requester is not in the team structure and ${department} is not matched to a sub-division.` };
+  const rows = await db.prepare(
+    `SELECT a.name AS aname, u.id, u.name, u.email, u.is_active FROM sales_channel_approvers a LEFT JOIN users u ON u.id = a.user_id
+      WHERE a.channel_id = ? ORDER BY a.sort_order, a.id`
+  ).all(channel.id);
+  const found = rows.map((r) => person(r.id ? r : null)).find(Boolean);
+  if (found) return { ...found, source: `Approver of ${channel.label} (Management)` };
+  return { missing: rows.length ? `${channel.label}'s approver (${rows[0].aname}) has no Getmeds account.` : `${channel.label} has no approver set in User Management.` };
 }
 
 /** Department → sub-division: Admin's choice where set, else matched by name. */
@@ -155,4 +186,7 @@ async function suggestedDepartment(userId, departments) {
   return departments.find((d) => map[d].channel_id === place.channel.id) || null;
 }
 
-module.exports = { channels, placement, departmentMap, setDepartmentChannel, teamLeadFor, headFor, suggestedDepartment, channelLabel };
+module.exports = {
+  LEVELS, channels, placement, levelOf, departmentMap, setDepartmentChannel, teamLeadFor, headFor, divisionApproverFor,
+  suggestedDepartment, channelLabel
+};
