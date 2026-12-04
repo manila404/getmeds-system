@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { Loader2, Paperclip, ExternalLink, CheckCircle2, Circle, XCircle, MinusCircle, Mail, Undo2, Pencil, ArrowLeft, Clock, FileText, Banknote, Wallet, Receipt, Ban, MessageSquare, Printer, CalendarClock } from 'lucide-react';
+import { Loader2, Paperclip, CheckCircle2, Circle, XCircle, MinusCircle, Mail, Undo2, Pencil, ArrowLeft, Clock, FileText, Banknote, Wallet, Receipt, Ban, MessageSquare, Printer, CalendarClock, Eye, EyeOff } from 'lucide-react';
 import client from '../../api/client';
 import JournalForm, { advanceLines, liquidationLines } from './JournalForm';
 import RoiCheck from './RoiCheck';
@@ -11,6 +11,7 @@ import IconAction from '../../components/ui/IconAction';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL, useMarketingLive } from './maShared';
 import RomiPanel from './RomiPanel';
+import FilePreview from './FilePreview';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
 import OrderPipeline, { RoleBadge } from '../../components/orders/OrderPipeline';
@@ -113,12 +114,10 @@ function HistoryList({ events }) {
 
 function FileList({ maId, files, canAdd, kind, onChanged }) {
   const [busy, setBusy] = useState(false);
-  const open = async (f) => {
-    try {
-      const { data } = await client.get(`/api/marketing/${maId}/files/${f.id}/url`);
-      window.open(data.data.url, '_blank', 'noopener');
-    } catch (err) { toast.error(errText(err, 'Could not open the file.')); }
-  };
+  // Dec 4, 2026: files show right here (as on the order trail), new uploads too; each can be hidden.
+  const [hidden, setHidden] = useState(() => new Set());
+  const toggle = (f) => setHidden((s) => { const n = new Set(s); if (n.has(f.id)) n.delete(f.id); else n.add(f.id); return n; });
+  const shown = { has: (id) => !hidden.has(id) };
   const remove = async (f) => {
     try { await client.delete(`/api/marketing/${maId}/files/${f.id}`); onChanged(); } catch (err) { toast.error(errText(err, 'Could not remove it.')); }
   };
@@ -139,12 +138,20 @@ function FileList({ maId, files, canAdd, kind, onChanged }) {
       {files.length === 0 ? <p className="text-sm text-ink-secondary">No files.</p> : (
         <ul className="divide-y divide-slate-100 text-sm">
           {files.map((f) => (
-            <li key={f.id} className="py-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5">
-              <button type="button" onClick={() => open(f)} className="text-getmeds-blue hover:underline inline-flex items-center gap-1">{f.file_name}<ExternalLink size={12} /></button>
-              <span className="text-[11px] text-ink-secondary">{f.uploaded_by_name} · {fmtDateTime(f.created_at)}</span>
-              {f.zoho_journal_id && <span className="text-[11px] text-emerald-700">on the Zoho journal</span>}
-              {f.zoho_error && <span className="text-[11px] text-amber-700">{f.zoho_error}</span>}
-              {canAdd && !f.zoho_journal_id && <button type="button" onClick={() => remove(f)} className="text-[11px] text-red-600 ml-auto">remove</button>}
+            <li key={f.id} className="py-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span className="inline-flex items-center gap-1 font-medium text-ink-primary"><FileText size={13} className="text-ink-secondary" />{f.file_name}</span>
+                <span className="text-[11px] text-ink-secondary">{f.uploaded_by_name} · {fmtDateTime(f.created_at)}</span>
+                {f.zoho_journal_id && <span className="text-[11px] text-emerald-700">on the Zoho journal</span>}
+                {f.zoho_error && <span className="text-[11px] text-amber-700">{f.zoho_error}</span>}
+                <span className="ml-auto flex items-center gap-3">
+                  <button type="button" onClick={() => toggle(f)} aria-expanded={shown.has(f.id)} className="inline-flex items-center gap-1 text-[11px] font-semibold text-getmeds-blue hover:underline">
+                    {shown.has(f.id) ? <><EyeOff size={12} /> Hide preview</> : <><Eye size={12} /> Show preview</>}
+                  </button>
+                  {canAdd && !f.zoho_journal_id && <button type="button" onClick={() => remove(f)} className="text-[11px] text-red-600">remove</button>}
+                </span>
+              </div>
+              {shown.has(f.id) && <FilePreview maId={maId} file={f} />}
             </li>
           ))}
         </ul>
