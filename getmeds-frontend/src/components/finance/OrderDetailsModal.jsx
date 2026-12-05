@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { priceText } from '../../utils/priceFormat';
 import { createPortal } from 'react-dom';
 import { HOLD_FIELDS, HOLD_OTHER, HOLD_ATTACHMENTS } from '../../constants/holdItems';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -785,7 +786,7 @@ const OrderDetailsModal = ({ orderId, onClose, onConfirm, onReject, onReopen = n
                           )}
                         </td>
                         <td className="px-3 py-2 text-right text-ink-primary">{it.quantity}</td>
-                        <td className="px-3 py-2 text-right text-ink-primary">{peso(it.unit_price)}</td>
+                        <td className="px-3 py-2 text-right text-ink-primary">{priceText(it.unit_price)}</td>
                         <td className="px-3 py-2 text-right text-ink-secondary">
                           {Number(it.discount_amount) ? peso(it.discount_amount) : '—'}
                         </td>

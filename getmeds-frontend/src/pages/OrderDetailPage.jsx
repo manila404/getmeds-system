@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { priceText, moneyText } from '../utils/priceFormat';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
@@ -1109,7 +1110,7 @@ const OrderDetailPage = () => {
               <span className={`px-3 py-1 rounded-full text-sm font-semibold capitalize ${STATUS_COLORS[order.status] || 'bg-slate-100 text-slate-700'}`}>
                 {order.status?.replace(/_/g, ' ')}
               </span>
-              <p className="text-xl font-bold text-ink-primary">₱{(order.total_amount || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}</p>
+              <p className="text-xl font-bold text-ink-primary">{moneyText(order.total_amount)}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
               {['tracking_shared', 'dispatched'].includes(order.status) && canActOnOrder && (
@@ -2276,7 +2277,7 @@ const OrderDetailPage = () => {
                               )}
                             </td>
                             <td className="py-3 text-center text-sm text-ink-primary">{item.quantity}</td>
-                            <td className="py-3 text-right text-sm text-ink-secondary">₱{(item.unit_price || 0).toFixed(2)}</td>
+                            <td className="py-3 text-right text-sm text-ink-secondary">{priceText(item.unit_price)}</td>
                             {/* Oct 9, 2026: the line's VAT (what is sent to Zoho), and the warehouse Management chose at approval. */}
                             <td className="py-3 text-center">
                               <span className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border ${Number(item.tax_percent) > 0 ? 'bg-blue-50 text-blue-900 border-blue-200' : 'bg-slate-100 text-slate-700 border-slate-200'}`}>
@@ -2305,7 +2306,7 @@ const OrderDetailPage = () => {
                                 <div className="flex flex-wrap justify-end gap-x-4 gap-y-0.5 text-xs text-ink-secondary">
                                   {Array.from(byEntity.entries()).map(([entity, sum]) => (
                                     <span key={entity}>
-                                      {entity}: <span className="font-semibold text-ink-primary">₱{sum.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</span>
+                                      {entity}: <span className="font-semibold text-ink-primary">{moneyText(sum)}</span>
                                     </span>
                                   ))}
                                 </div>
@@ -2316,7 +2317,7 @@ const OrderDetailPage = () => {
                         })()}
                         <tr>
                           <td colSpan="5" className="pt-3 text-sm font-semibold text-ink-primary text-right">Total Amount</td>
-                          <td className="pt-3 text-right text-lg font-bold text-getmeds-blue">₱{(order.total_amount || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}</td>
+                          <td className="pt-3 text-right text-lg font-bold text-getmeds-blue">{moneyText(order.total_amount)}</td>
                         </tr>
                       </tfoot>
                     </table>
@@ -2343,7 +2344,7 @@ const OrderDetailPage = () => {
                         )}
                         <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/60 text-ink-secondary">
                           <div>Qty: <span className="font-semibold text-ink-primary">{item.quantity}</span></div>
-                          <div>Unit Price: <span className="font-semibold text-ink-primary">₱{(item.unit_price || 0).toFixed(2)}</span></div>
+                          <div>Unit Price: <span className="font-semibold text-ink-primary">{priceText(item.unit_price)}</span></div>
                           <div>
                             Tax:{' '}
                             <span className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${Number(item.tax_percent) > 0 ? 'bg-blue-50 text-blue-900 border-blue-200' : 'bg-slate-100 text-slate-700 border-slate-200'}`}>
@@ -2373,7 +2374,7 @@ const OrderDetailPage = () => {
                             {Array.from(byEntity.entries()).map(([entity, sum]) => (
                               <div key={entity} className="flex justify-between">
                                 <span>{entity}:</span>
-                                <span className="font-semibold text-ink-primary">₱{sum.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</span>
+                                <span className="font-semibold text-ink-primary">{moneyText(sum)}</span>
                               </div>
                             ))}
                           </div>
@@ -2381,7 +2382,7 @@ const OrderDetailPage = () => {
                       })()}
                       <div className="flex justify-between items-center text-sm">
                         <span className="font-semibold text-ink-primary">Total Amount</span>
-                        <span className="text-lg font-bold text-getmeds-blue">₱{(order.total_amount || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}</span>
+                        <span className="text-lg font-bold text-getmeds-blue">{moneyText(order.total_amount)}</span>
                       </div>
                     </div>
                   </div>
