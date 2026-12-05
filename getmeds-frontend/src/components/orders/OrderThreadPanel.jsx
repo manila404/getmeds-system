@@ -9,6 +9,7 @@ import { ATTACHMENT_TYPES } from '../../constants/attachmentTypes';
 import { roleLabel } from '../../constants/roles';
 import { HOLD_FIELDS, HOLD_ATTACHMENTS, holdItemLabel } from '../../constants/holdItems';
 import { attachmentName, orderRef } from '../../utils/attachmentNames';
+import { priceText, moneyText } from '../../utils/priceFormat';
 
 /**
  * Nov 27, 2026: the order's conversation, beside the order.
@@ -39,7 +40,7 @@ const KINDS = {
   resolved: ['ORDER_RESUMED', 'FINANCE_VERIFIED', 'DISPATCH_HOLD_LIFTED', 'TRACKING_HOLD_RELEASED', 'MANAGEMENT_APPROVED', 'RX_VERIFIED', 'CANCEL_REQUEST_DECLINED'],
   dispatch: ['DISPATCH_CATERED', 'DELIVERY_CONFIRMED', 'DISPATCH_TRACKING_ADDED', 'DISPATCH_PROOF_UPLOADED', 'ZOHO_DISPATCHED', 'DR_ISSUED'],
   file: ['ATTACHMENT_UPLOADED', 'PAYMENT_PROOF_UPLOADED', 'RX_UPLOADED'],
-  update: ['ORDER_DETAILS_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
+  update: ['ORDER_DETAILS_EDITED', 'ORDER_ITEMS_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
 };
 const KIND_OF = Object.fromEntries(Object.entries(KINDS).flatMap(([k, types]) => types.map((t) => [t, k])));
 
@@ -77,6 +78,7 @@ const TITLES = {
   PAYMENT_PROOF_UPLOADED: 'Proof of payment added',
   RX_UPLOADED: 'Prescription added',
   ORDER_DETAILS_EDITED: 'Details updated',
+  ORDER_ITEMS_EDITED: 'Items updated',
   MANAGEMENT_CATERED: 'Management catering claimed',
   MANAGEMENT_RELEASED: 'Management catering released',
 };
@@ -189,6 +191,75 @@ const DetailsChange = ({ e }) => {
         <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-[11px] font-semibold text-getmeds-blue-dark hover:underline">
           {open ? 'Show less' : `Show ${changes.length - 3} more`}
         </button>
+      )}
+      <span className="block mt-1 text-[10px] text-ink-secondary">{e.actor_name || 'System'} · {formatPHT(e.created_at, 'timeline')}</span>
+    </div>
+  );
+};
+
+// Dec 5, 2026: "Items updated" — each line that changed, old values crossed
+// out, like the Confirm changes pop-up. Older entries have no item_lines, only
+// "was: … ; now: …" text, which is shown as it is.
+const lineLabel = (l) => `Qty ${l.qty} · ${priceText(l.price)} · Tax ${l.tax}%`;
+const ItemsChange = ({ e }) => {
+  const [open, setOpen] = useState(false);
+  const zoho = zohoOutcome(e);
+  const lines = e.meta.item_lines;
+  let rows = [];
+  if (lines && Array.isArray(lines.before) && Array.isArray(lines.after)) {
+    const n = Math.max(lines.before.length, lines.after.length);
+    for (let i = 0; i < n; i += 1) {
+      const a = lines.before[i]; const b = lines.after[i];
+      if (a && b && a.name === b.name && a.qty === b.qty && a.price === b.price && a.tax === b.tax) continue;
+      rows.push({ name: (b || a).name, from: a ? lineLabel(a) : null, to: b ? lineLabel(b) : null, renamed: a && b && a.name !== b.name ? a.name : null });
+    }
+  }
+  const legacy = !lines && (e.meta.oldItemsSummary || e.meta.newItemsSummary);
+  const shown = open ? rows : rows.slice(0, 3);
+  const total = Number(e.meta.total_amount);
+  const oldTotal = Number(e.meta.old_total);
+  return (
+    <div className="mx-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs">
+      <p className="flex items-center gap-1.5 flex-wrap">
+        <Pencil className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+        <span className="font-semibold text-ink-primary">Items updated</span>
+        {zoho === 'ok' && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Sent to Zoho</span>}
+        {zoho === 'failed' && <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">Zoho not updated</span>}
+      </p>
+      {legacy ? (
+        <div className="mt-1.5 space-y-0.5 leading-snug">
+          <p><span className="font-semibold text-ink-primary">Was:</span> <span className="text-ink-secondary line-through decoration-slate-400">{e.meta.oldItemsSummary}</span></p>
+          <p><span className="font-semibold text-ink-primary">Now:</span> <span className="font-medium text-ink-primary">{e.meta.newItemsSummary}</span></p>
+        </div>
+      ) : rows.length === 0 ? (
+        <p className="mt-1 text-ink-secondary">{lines ? 'No line values changed.' : cleanNote(e)}</p>
+      ) : (
+        <ul className="mt-1.5 space-y-1.5">
+          {shown.map((r, i) => (
+            <li key={i} className="leading-snug">
+              <span className="font-semibold text-ink-primary">{r.name}</span>
+              {r.renamed && <span className="text-ink-secondary"> (was {r.renamed})</span>}
+              {!r.from && <span className="ml-1 px-1 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">added</span>}
+              {!r.to && <span className="ml-1 px-1 rounded bg-red-100 text-red-800 text-[10px] font-semibold">removed</span>}
+              <span className="block">
+                {r.from && <span className="text-ink-secondary line-through decoration-slate-400">{r.from}</span>}
+                {r.from && r.to && <span className="text-ink-secondary"> → </span>}
+                {r.to && <span className="font-medium text-emerald-800">{r.to}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {rows.length > 3 && (
+        <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-[11px] font-semibold text-getmeds-blue-dark hover:underline">
+          {open ? 'Show less' : `Show ${rows.length - 3} more`}
+        </button>
+      )}
+      {Number.isFinite(total) && e.meta.total_amount !== undefined && (
+        <p className="mt-1.5 text-ink-secondary">
+          Total: {Number.isFinite(oldTotal) && e.meta.old_total !== undefined && oldTotal !== total && <><span className="line-through decoration-slate-400">{moneyText(oldTotal)}</span> → </>}
+          <span className="font-semibold text-ink-primary">{moneyText(total)}</span>
+        </p>
       )}
       <span className="block mt-1 text-[10px] text-ink-secondary">{e.actor_name || 'System'} · {formatPHT(e.created_at, 'timeline')}</span>
     </div>
@@ -389,6 +460,7 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
         )}
         {entries.map((e) => {
           if (e.event_type === 'ORDER_DETAILS_EDITED') return <DetailsChange key={e.id} e={e} />;
+          if (e.event_type === 'ORDER_ITEMS_EDITED') return <ItemsChange key={e.id} e={e} />;
           if (e.kind === 'dispatch' || e.kind === 'file' || e.kind === 'resolved' || e.kind === 'update') {
             const Icon = e.kind === 'dispatch' ? Truck : e.kind === 'file' ? FileText : e.kind === 'update' ? Pencil : CheckCircle2;
             const tone = e.kind === 'resolved' ? 'text-emerald-700' : 'text-ink-secondary';

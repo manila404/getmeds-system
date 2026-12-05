@@ -5340,10 +5340,20 @@ exports.updateItems = async (req, res, next) => {
       }
     }
 
-    const oldItemsSummary = (await db.prepare(`
-      SELECT oi.quantity, p.name FROM order_items oi LEFT JOIN products p ON oi.product_id = p.id WHERE oi.order_id = ?
-    `).all(order.id)).map((r) => `${r.quantity}x ${r.name || 'Unknown product'}`).join(', ') || 'none';
-    const newItemsSummary = resolvedItems.map((it) => `${it.quantity}x ${it.name}`).join(', ');
+    // Dec 5, 2026: the price and tax of each line are kept too (item_lines in
+    // the metadata), so the Conversation panel can show what changed on each
+    // line — before, only "14x Beltro 50mg" was kept, and a price fix left no
+    // visible trace.
+    const lineOf = (name, qty, price, tax) => ({
+      name: name || 'Unknown product', qty: Number(qty) || 0, price: Number(price) || 0, tax: Number(tax) || 0
+    });
+    const oldLines = (await db.prepare(`
+      SELECT oi.quantity, oi.unit_price, oi.tax_percent, p.name FROM order_items oi LEFT JOIN products p ON oi.product_id = p.id WHERE oi.order_id = ? ORDER BY oi.id
+    `).all(order.id)).map((r) => lineOf(r.name, r.quantity, r.unit_price, r.tax_percent));
+    const newLines = resolvedItems.map((it) => lineOf(it.name, it.quantity, it.unit_price, it.tax_percent));
+    const lineText = (l) => `${l.qty}x ${l.name} @ ₱${l.price}`;
+    const oldItemsSummary = oldLines.map(lineText).join(', ') || 'none';
+    const newItemsSummary = newLines.map(lineText).join(', ');
 
     const now = new Date().toISOString();
     // Sep 19, 2026: no longer one db.transaction() around the write AND the
@@ -5414,7 +5424,7 @@ exports.updateItems = async (req, res, next) => {
           (zohoPushed ? 'Pushed to the Zoho Sales Order.' : `Could NOT push to Zoho — ${zohoError}`) +
           (splitNote ? ` ${splitNote}` : '')
         : `Order items changed before this order was sent to Zoho — was: ${oldItemsSummary}; now: ${newItemsSummary}. New total: ₱${total_amount.toFixed(2)}.`,
-      metadata: { oldItemsSummary, newItemsSummary, total_amount, zoho_pushed: zohoPushed, zoho_error: zohoError }
+      metadata: { oldItemsSummary, newItemsSummary, item_lines: { before: oldLines, after: newLines }, old_total: Number(order.total_amount) || 0, total_amount, zoho_pushed: zohoPushed, zoho_error: zohoError }
     });
 
     const updatedOrder = await db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
