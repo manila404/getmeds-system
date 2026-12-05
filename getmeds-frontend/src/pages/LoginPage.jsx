@@ -17,7 +17,10 @@ const LoginPage = () => {
   // so it looked like a control and did nothing, on local and on the deployed
   // site alike.
   const [showPassword, setShowPassword] = useState(false);
-  const { login, quickLogin } = useAuth();
+  // Dec 4, 2026: set when the password was right and the account uses two-factor sign-in.
+  const [mfaToken, setMfaToken] = useState(null);
+  const [code, setCode] = useState('');
+  const { login, verifyTwoFactor, quickLogin } = useAuth();
   const navigate = useNavigate();
 
   const handleSubmit = async (e) => {
@@ -26,9 +29,22 @@ const LoginPage = () => {
     setIsLoading(true);
     
     try {
-      await login(email, password);
+      if (mfaToken) {
+        await verifyTwoFactor(mfaToken, code);
+        navigate('/');
+        return;
+      }
+      const result = await login(email, password);
+      if (result?.mfaRequired) {
+        setMfaToken(result.mfaToken);
+        setCode('');
+        return;
+      }
       navigate('/');
     } catch (err) {
+      // An expired code step goes back to the password.
+      if (err.response?.data?.error?.code === 'MFA_EXPIRED') { setMfaToken(null); setPassword(''); }
+      if (mfaToken) setCode('');
       setError(err.response?.data?.error?.message || err.response?.data?.message || 'Failed to log in. Please check your credentials.');
     } finally {
       setIsLoading(false);
@@ -127,6 +143,32 @@ const LoginPage = () => {
             <form className="space-y-6" onSubmit={handleSubmit}>
               <ErrorMessage message={error} onClose={() => setError(null)} />
               
+              {mfaToken ? (
+                <div className="space-y-2">
+                  <label htmlFor="login-code" className="block text-[13px] font-semibold text-ink-primary">Authentication code</label>
+                  <p className="text-xs text-ink-secondary">Enter the 6-digit code from the authenticator app on your phone.</p>
+                  <input
+                    id="login-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    required
+                    maxLength={6}
+                    placeholder="123456"
+                    className="w-full px-4 py-3.5 rounded-xl border border-slate-200 text-lg tracking-[0.4em] text-center font-mono focus:outline-none focus:ring-2 focus:ring-getmeds-blue focus:border-transparent placeholder-ink-secondary/40"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => { setMfaToken(null); setCode(''); setError(null); }}
+                    className="text-xs font-semibold text-getmeds-blue hover:underline"
+                  >
+                    Use a different account
+                  </button>
+                  <p className="text-[11px] text-ink-secondary">Lost your phone? Ask your administrator to reset two-factor sign-in.</p>
+                </div>
+              ) : (
               <div className="space-y-4">
                 <div>
                   <label className="block text-[13px] font-semibold text-ink-primary mb-1.5">Email</label>
@@ -171,6 +213,7 @@ const LoginPage = () => {
                   </div>
                 </div>
               </div>
+              )}
 
               <div className="pt-4">
                 <button
@@ -179,7 +222,7 @@ const LoginPage = () => {
                   className="w-full bg-getmeds-blue text-white rounded-xl py-3.5 text-[15px] font-medium hover:bg-getmeds-blue-hover transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-getmeds-blue disabled:opacity-70 flex items-center justify-center shadow-lg shadow-getmeds-blue/25"
                 >
                   {isLoading ? <LoadingSpinner size="sm" className="mr-2" /> : null}
-                  Sign in
+                  {mfaToken ? 'Verify' : 'Sign in'}
                 </button>
               </div>
 

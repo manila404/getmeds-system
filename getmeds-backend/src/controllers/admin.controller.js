@@ -29,6 +29,8 @@ const getAllUsers = async (req, res, next) => {
     const hasShare = await hasColumn('users', 'shares_team_with');
     // Nov 16, 2026: Operation's Pharmacy / Dispatcher (services/departmentsService.js), once the column exists.
     const hasUnit = await hasColumn('users', 'operation_unit');
+    // Dec 4, 2026: sign-in security (userSecurity.controller.js), once the columns exist.
+    const hasSec = await hasColumn('users', 'totp_required');
     const users = await db
       .prepare(
         `SELECT u.id, u.name, u.email, u.role, u.is_active, u.created_at,
@@ -36,7 +38,7 @@ const getAllUsers = async (req, res, next) => {
                 u.display_name, u.division, u.sub_division, u.salesperson,
                 u.first_name AS stored_first_name, u.last_name AS stored_last_name,
                 u.updated_at, u.username AS stored_username,
-                u.team_lead_id, tl.name AS team_lead_name${(await hasColumn('users', 'sales_title')) ? ', u.sales_title' : ''}${hasShare ? ', u.shares_team_with, sw.name AS shares_team_with_name' : ''}${hasUnit ? ', u.operation_unit' : ''}
+                u.team_lead_id, tl.name AS team_lead_name${(await hasColumn('users', 'sales_title')) ? ', u.sales_title' : ''}${hasShare ? ', u.shares_team_with, sw.name AS shares_team_with_name' : ''}${hasUnit ? ', u.operation_unit' : ''}${hasSec ? ', u.totp_enabled, u.totp_required, u.must_change_password' : ''}
            FROM users u
            LEFT JOIN users tl ON tl.id = u.team_lead_id${hasShare ? ' LEFT JOIN users sw ON sw.id = u.shares_team_with' : ''}
           -- Sep 24, 2026: admins first, always (the Users screen keeps them there
@@ -57,7 +59,10 @@ const getAllUsers = async (req, res, next) => {
       // space was only ever a guess, and it guessed wrong for anyone with a
       // two-word first name, which the details modal now lets an admin fix.
       first_name: u.stored_first_name ?? (u.name ? u.name.split(' ')[0] : ''),
-      last_name: u.stored_last_name ?? (u.name ? u.name.split(' ').slice(1).join(' ') : '')
+      last_name: u.stored_last_name ?? (u.name ? u.name.split(' ').slice(1).join(' ') : ''),
+      totp_enabled: Number(u.totp_enabled) === 1,
+      totp_required: Number(u.totp_required) === 1,
+      must_change_password: Number(u.must_change_password) === 1
     }));
     res.status(200).json({ success: true, data: enriched });
   } catch (err) {

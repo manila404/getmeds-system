@@ -51,9 +51,15 @@ client.interceptors.response.use(
     // dropped connection used to log the user out too, and must not.
     const skipAuthRedirect = config?.skipAuthRedirect;
     const code = error.response?.data?.error?.code;
-    if (error.response?.status === 401 && code === 'UNAUTHORIZED' && !skipAuthRedirect) {
+    // Dec 4, 2026: SESSION_REVOKED too — Admin reset this account, or its password changed elsewhere.
+    if (error.response?.status === 401 && (code === 'UNAUTHORIZED' || code === 'SESSION_REVOKED') && !skipAuthRedirect) {
       localStorage.removeItem('token');
       window.location.href = '/';
+    }
+    // Dec 4, 2026: the account owes a password change or 2FA setup; AuthContext re-reads it and the
+    // app shows the setup screen.
+    if (error.response?.status === 403 && (code === 'PASSWORD_CHANGE_REQUIRED' || code === 'MFA_SETUP_REQUIRED')) {
+      window.dispatchEvent(new Event('auth:gate'));
     }
     return Promise.reject(error);
   }

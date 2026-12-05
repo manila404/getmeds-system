@@ -49,6 +49,7 @@ import ErrorLogPage from './pages/admin/ErrorLogPage';
 import TestModePage from './pages/TestModePage';
 import ProfilePage from './pages/ProfilePage';
 import SessionLoading from './components/ui/SessionLoading';
+import AccountSetupPage from './pages/AccountSetupPage';
 
 const MARKETING_ON = import.meta.env.VITE_MARKETING_ACTIVITIES === 'true';
 
@@ -83,6 +84,10 @@ function App() {
   // Wait for the saved login to be checked before choosing a page. Routes drawn
   // earlier saw no user and redirected to the login screen, then to the dashboard.
   if (isLoading) return <SessionLoading connectionError={connectionError} onSignOut={logout} />;
+
+  // Dec 4, 2026: an account that owes a new password or 2FA setup sees only that screen until it
+  // is done (the backend refuses everything else meanwhile, middleware/auth.js).
+  if (user && (user.must_change_password || (user.totp_required && !user.totp_enabled))) return <AccountSetupPage />;
 
   return (
     <BrowserRouter>

@@ -3,6 +3,7 @@ const db = require('../db/database');
 // Used by blockMedrepWritesOnImported below, so it is required at the top
 // rather than beside the mid-file requires further down.
 const { isImportedRef } = require('../services/orderOrigin');
+const { hasColumn } = require('../services/schemaColumns');
 
 const SECRET = process.env.JWT_SECRET || 'getmeds_secret_change_in_production';
 
@@ -16,6 +17,10 @@ const USER_CACHE_MS = Number(process.env.AUTH_USER_CACHE_MS ?? (process.env.NODE
 const userCache = new Map(); // id -> { user, expires }
 
 function clearUserCache() { userCache.clear(); }
+
+/** Dec 4, 2026: what an account still owing a password change / 2FA setup may call. */
+const GATE_OPEN = [/^GET \/api\/auth\/me$/, /^PATCH \/api\/auth\/password$/, /^(GET|POST) \/api\/auth\/2fa\/(setup|enable)$/,
+  /^GET \/api\/notifications/];
 
 async function requireAuth(req, res, next) {
   const header = req.headers.authorization;
@@ -52,7 +57,11 @@ async function requireAuth(req, res, next) {
     const user = cached && cached.expires > Date.now()
       ? cached.user
       : await db
-          .prepare('SELECT id, name, email, role, is_active, approval_status, salesperson, division, sub_division FROM users WHERE id = ?')
+          // Dec 4, 2026: the sign-in security columns only once the migration added them, so a deploy
+          // that reaches production before `migrate:pg` does not fail every request (schemaColumns.js).
+          .prepare(`SELECT id, name, email, role, is_active, approval_status, salesperson, division, sub_division${
+            (await hasColumn('users', 'token_version')) ? ', token_version, totp_enabled, totp_required, must_change_password' : ''
+          } FROM users WHERE id = ?`)
           .get(decoded.id);
     // Sep 9, 2026: approval_status is re-read on EVERY request rather than
     // trusted from the token. A token is good for 8 hours; an admin who
@@ -61,11 +70,41 @@ async function requireAuth(req, res, next) {
     if (!user || !user.is_active || (user.approval_status && user.approval_status !== 'approved')) {
       return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'User not found or inactive' } });
     }
+    // Dec 4, 2026: a half-way sign-in token (password right, 2FA code still to come) is not a session.
+    if (decoded.purpose) {
+      return res.status(401).json({ success: false, error: { code: 'UNAUTHORIZED', message: 'Sign-in is not finished.' } });
+    }
+    // Dec 4, 2026: Admin reset this account's password or 2FA, or it changed its password: every
+    // session from before then ends here.
+    if (Number(decoded.tv || 0) !== Number(user.token_version || 0)) {
+      return res.status(401).json({ success: false, error: { code: 'SESSION_REVOKED', message: 'Your session has ended. Please sign in again.' } });
+    }
     if (USER_CACHE_MS > 0 && user !== cached?.user) {
       if (userCache.size > 500) userCache.clear();
       userCache.set(decoded.id, { user, expires: Date.now() + USER_CACHE_MS });
     }
-    req.user = { ...user };
+    const { token_version: _tv, ...rest } = user;
+    req.user = {
+      ...rest,
+      totp_enabled: Number(user.totp_enabled) === 1,
+      totp_required: Number(user.totp_required) === 1,
+      must_change_password: Number(user.must_change_password) === 1
+    };
+    // Dec 4, 2026: an account Admin gave a temporary password, or told to use 2FA, can do only that
+    // (and read who it is) until it is done; the app shows the matching screen.
+    const gate = req.user.must_change_password ? 'PASSWORD_CHANGE_REQUIRED'
+      : req.user.totp_required && !req.user.totp_enabled ? 'MFA_SETUP_REQUIRED' : null;
+    if (gate && !GATE_OPEN.some((r) => r.test(`${req.method} ${(req.originalUrl || '').split('?')[0]}`))) {
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: gate,
+          message: gate === 'PASSWORD_CHANGE_REQUIRED'
+            ? 'Please set a new password first.'
+            : 'Please set up two-factor sign-in first.'
+        }
+      });
+    }
   } catch (err) {
     console.error('[auth] user lookup failed, answering 503 (not 401):', err.code || '', err.message);
     res.set('Retry-After', '3');

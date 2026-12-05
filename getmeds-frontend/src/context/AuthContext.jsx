@@ -89,7 +89,11 @@ export const AuthProvider = ({ children }) => {
 
         setUser((current) => {
           if (!current) return fresh;
-          if (current.role === fresh.role) return current;
+          if (current.role === fresh.role) {
+            // Dec 4, 2026: Admin may have required 2FA meanwhile; take the new flags without a toast.
+            const same = ['totp_enabled', 'totp_required', 'must_change_password'].every((k) => current[k] === fresh[k]);
+            return same ? current : fresh;
+          }
 
           // Said out loud: the navigation and the pages available are about to
           // change, and without this it reads as the app breaking.
@@ -115,6 +119,15 @@ export const AuthProvider = ({ children }) => {
     };
   }, [token]);
 
+  // Dec 4, 2026: the server answered "set a new password / set up 2FA first" (api/client.js
+  // dispatches it): re-read the account so App shows the setup screen.
+  useEffect(() => {
+    if (!token) return undefined;
+    const onGate = () => { client.get('/api/auth/me').then(({ data }) => setUser(data.data.user)).catch(() => {}); };
+    window.addEventListener('auth:gate', onGate);
+    return () => window.removeEventListener('auth:gate', onGate);
+  }, [token]);
+
   // Shared by login/quickLogin: both return the same { token, user }
   // payload, so the session is established the same way.
   const establishSession = (data) => {
@@ -125,10 +138,19 @@ export const AuthProvider = ({ children }) => {
     return userData;
   };
 
+  // Dec 4, 2026: with two-factor sign-in on, the password returns { mfa_required, mfa_token }
+  // instead of a session; LoginPage then asks for the code and calls verifyTwoFactor.
   const login = async (email, password) => {
     const { data } = await client.post('/api/auth/login', { email, password });
+    if (data.success && data.data.mfa_required) return { mfaRequired: true, mfaToken: data.data.mfa_token };
     if (data.success) return establishSession(data.data);
     throw new Error('Login failed');
+  };
+
+  const verifyTwoFactor = async (mfaToken, code) => {
+    const { data } = await client.post('/api/auth/login/2fa', { mfa_token: mfaToken, code }, { skipAuthRedirect: true });
+    if (data.success) return establishSession(data.data);
+    throw new Error('Sign-in failed');
   };
 
   const quickLogin = async (target) => {
@@ -160,7 +182,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, quickLogin, logout, refreshUser, isLoading, connectionError }}>
+    <AuthContext.Provider value={{ user, token, login, verifyTwoFactor, quickLogin, logout, refreshUser, adoptSession: establishSession, isLoading, connectionError }}>
       {children}
     </AuthContext.Provider>
   );

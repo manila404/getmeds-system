@@ -153,6 +153,9 @@ const UserDetailsModal = ({
   const [error, setError] = useState(null);
   const [showInactive, setShowInactive] = useState(false);
   const [moving, setMoving] = useState(false);
+  // Dec 4, 2026: sign-in security. tempPassword is shown once, to pass on, then forgotten.
+  const [tempPassword, setTempPassword] = useState(null);
+  const [securityConfirm, setSecurityConfirm] = useState(null); // null | 'reset2fa' | 'temp'
 
   useEffect(() => {
     const onKey = (e) => { if (e.key === 'Escape' && !busy) onClose(); };
@@ -258,6 +261,29 @@ const UserDetailsModal = ({
       return setConfirm('role');
     }
     save();
+  };
+
+  const setRequire2fa = async (required) => {
+    const done = await run(() => client.patch(`/api/admin/users/${user.id}/require-2fa`, { required }).then(() => true), 'Could not change this.');
+    if (!done) return;
+    toast.success(required ? `${displayName} must use two-factor sign-in.` : `Two-factor sign-in is now optional for ${displayName}.`);
+    await onChanged();
+  };
+
+  const reset2fa = async () => {
+    const done = await run(() => client.post(`/api/admin/users/${user.id}/reset-2fa`).then(() => true), 'Could not reset two-factor sign-in.');
+    setSecurityConfirm(null);
+    if (!done) return;
+    toast.success(`Two-factor sign-in reset for ${displayName}. They were signed out.`);
+    await onChanged();
+  };
+
+  const giveTempPassword = async () => {
+    const password = await run(() => client.post(`/api/admin/users/${user.id}/temp-password`).then((r) => r.data.data.password), 'Could not set a temporary password.');
+    setSecurityConfirm(null);
+    if (!password) return;
+    setTempPassword(password);
+    await onChanged();
   };
 
   const deactivate = async () => {
@@ -464,6 +490,64 @@ const UserDetailsModal = ({
             </Field>
           </div>
         </div>
+
+        {/* Dec 4, 2026: sign-in security */}
+        {!editing && status !== 'pending' && (
+          <div className="mx-5 mb-4 rounded-lg border border-slate-200 px-4 py-3 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Shield className="w-4 h-4 text-ink-secondary" />
+              <span className="text-[11px] font-bold uppercase tracking-wide text-ink-secondary">Sign-in security</span>
+              <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${user.totp_enabled ? 'bg-pharmacy-green/15 text-pharmacy-green-dark' : 'bg-slate-100 text-ink-secondary'}`}>
+                2FA {user.totp_enabled ? 'on' : 'off'}
+              </span>
+              {user.totp_required && !user.totp_enabled && (
+                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Must set up at next sign-in</span>
+              )}
+              {user.must_change_password && (
+                <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">Temporary password</span>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2 text-sm text-ink-primary">
+              <input type="checkbox" checked={!!user.totp_required} disabled={busy} onChange={(e) => setRequire2fa(e.target.checked)} />
+              Require two-factor sign-in for this account
+            </label>
+
+            {tempPassword && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                Temporary password: <span className="font-mono font-semibold select-all">{tempPassword}</span>
+                <p className="text-xs mt-1">Give this to {displayName}. It is shown only now; they choose their own at the next sign-in.</p>
+              </div>
+            )}
+
+            {securityConfirm ? (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="text-ink-primary">
+                  {securityConfirm === 'reset2fa'
+                    ? `Turn off ${displayName}'s two-factor sign-in and sign them out everywhere?`
+                    : `Replace ${displayName}'s password with a temporary one and sign them out everywhere?`}
+                </span>
+                <button type="button" className={btnRed} disabled={busy} onClick={securityConfirm === 'reset2fa' ? reset2fa : giveTempPassword}>
+                  {busy ? 'Working…' : 'Yes'}
+                </button>
+                <button type="button" className={btnGhost} disabled={busy} onClick={() => setSecurityConfirm(null)}>Cancel</button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {user.totp_enabled && (
+                  <button type="button" className={btnGhost} disabled={busy} onClick={() => setSecurityConfirm('reset2fa')}>
+                    Reset 2FA (lost phone)
+                  </button>
+                )}
+                {!isMe && (
+                  <button type="button" className={btnGhost} disabled={busy} onClick={() => { setTempPassword(null); setSecurityConfirm('temp'); }}>
+                    Give a temporary password
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Messages */}
         {error && (

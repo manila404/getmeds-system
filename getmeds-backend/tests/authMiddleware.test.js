@@ -10,6 +10,8 @@
  * what is in a table.
  */
 jest.mock('../src/db/database', () => ({ prepare: jest.fn() }));
+// Dec 4, 2026: the sign-in security columns are taken as migrated (the column check is its own query).
+jest.mock('../src/services/schemaColumns', () => ({ hasColumn: jest.fn().mockResolvedValue(true) }));
 
 const jwt = require('jsonwebtoken');
 const db = require('../src/db/database');
@@ -68,6 +70,17 @@ describe('requireAuth', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
+  // Dec 4, 2026: code can reach production before `migrate:pg`; sign-in must keep working meanwhile.
+  test('before the sign-in security migration, the query skips the new columns and the user gets in', async () => {
+    const { hasColumn } = require('../src/services/schemaColumns');
+    hasColumn.mockResolvedValueOnce(false);
+    withUserRow({ id: 1, role: 'finance', is_active: 1, approval_status: 'approved' });
+    const res = fakeRes(); const next = jest.fn();
+    await requireAuth({ ...reqWith(goodToken()), method: 'GET', originalUrl: '/api/orders' }, res, next);
+    expect(db.prepare.mock.calls[0][0]).not.toMatch(/token_version/);
+    expect(next).toHaveBeenCalled();
+  });
+
   test('a database error is a 503, NOT a 401, and tells the browser when to retry', async () => {
     db.prepare.mockReturnValue({ get: jest.fn().mockRejectedValue(new Error('timeout exceeded when trying to connect')) });
     const res = fakeRes(); const next = jest.fn();
@@ -83,7 +96,8 @@ describe('requireAuth', () => {
     withUserRow(row);
     const req = reqWith(goodToken(7)); const res = fakeRes(); const next = jest.fn();
     await requireAuth(req, res, next);
-    expect(req.user).toEqual(row);
+    // Dec 4, 2026: plus the sign-in security flags (2FA / temporary password), off by default.
+    expect(req.user).toEqual({ ...row, totp_enabled: false, totp_required: false, must_change_password: false });
     expect(next).toHaveBeenCalledTimes(1);
     expect(res.statusCode).toBeNull();
   });

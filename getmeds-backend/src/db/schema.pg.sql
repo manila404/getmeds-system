@@ -1734,3 +1734,22 @@ CREATE TABLE IF NOT EXISTS error_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_error_logs_created ON error_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_error_logs_open ON error_logs(created_at) WHERE resolved_at IS NULL;
+
+-- ── Dec 4, 2026: sign-in security (services/totp.js, auth.controller.js, Admin > User Management) ──
+-- totp_*                two-factor sign-in with an authenticator app. totp_secret is encrypted; it is set
+--                       while setting up and only counts once totp_enabled = 1. totp_last_step stops a
+--                       code being used twice.
+-- totp_required         Admin's switch: this account must use 2FA (set up at the next sign-in).
+-- mfa_failed / mfa_locked_until   5 wrong codes in a row lock code entry for 15 minutes.
+-- must_change_password  set when Admin gives a temporary password; the user picks their own first.
+-- token_version         in every sign-in token; raising it signs the account out everywhere.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled_at TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_required INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_failed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_locked_until TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;

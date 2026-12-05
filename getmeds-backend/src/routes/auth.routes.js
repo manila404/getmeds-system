@@ -19,5 +19,10 @@ router.get('/me', requireAuth, c.me);
 // directly onto them.
 router.patch('/profile', requireAuth, c.updateProfile);
 router.patch('/password', requireAuth, c.changePassword);
+// Dec 4, 2026: two-factor sign-in with an authenticator app.
+router.post('/login/2fa', c.loginTwoFactor);
+router.get('/2fa/setup', requireAuth, c.twoFactorSetup);
+router.post('/2fa/enable', requireAuth, c.twoFactorEnable);
+router.post('/2fa/disable', requireAuth, c.twoFactorDisable);
 
 module.exports = router;

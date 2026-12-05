@@ -6,6 +6,7 @@ import { UserRound, ShieldCheck, Loader2, BellRing, Smartphone } from 'lucide-re
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import { DIVISIONS, SUB_DIVISIONS_BY_DIVISION } from '../constants/divisions';
 import { roleLabel } from '../constants/roles';
+import TwoFactorSetup from '../components/auth/TwoFactorSetup';
 
 /**
  * Profile Settings — Sep 5, 2026.
@@ -51,8 +52,91 @@ const buildSalesperson = (division, displayName) => {
   return d && n ? `${d} | ${n}` : '';
 };
 
+/** Dec 4, 2026: two-factor sign-in on/off for your own account. */
+const TwoFactorCard = ({ user, refreshUser }) => {
+  const [setting, setSetting] = useState(false);
+  const [disabling, setDisabling] = useState(false);
+  const [form, setForm] = useState({ password: '', code: '' });
+  const [busy, setBusy] = useState(false);
+  const on = !!user?.totp_enabled;
+
+  const turnOff = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await client.post('/api/auth/2fa/disable', form);
+      await refreshUser();
+      toast.success('Two-factor sign-in is off.');
+      setDisabling(false);
+      setForm({ password: '', code: '' });
+    } catch (err) {
+      toast.error(err.response?.data?.error?.message || 'Could not turn it off.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 sm:p-8 space-y-4">
+      <div className="flex items-center gap-2.5 pb-2 border-b border-slate-100">
+        <div className="w-7 h-7 rounded-md bg-getmeds-blue/15 flex items-center justify-center text-getmeds-blue">
+          <Smartphone size={16} />
+        </div>
+        <h2 className="text-base font-bold text-ink-primary">Two-factor sign-in</h2>
+        <span className={`ml-auto text-xs font-semibold px-2 py-0.5 rounded-full ${on ? 'bg-pharmacy-green/15 text-pharmacy-green-dark' : 'bg-slate-100 text-ink-secondary'}`}>
+          {on ? 'On' : 'Off'}
+        </span>
+      </div>
+      <p className="text-sm text-ink-secondary">
+        {on
+          ? 'Signing in asks for a 6-digit code from the authenticator app on your phone, as well as your password.'
+          : 'Add a 6-digit code from your phone to every sign-in, so a stolen password is not enough.'}
+        {on && user?.totp_required ? ' Your administrator requires it on this account.' : ''}
+      </p>
+
+      {!on && !setting && (
+        <button type="button" onClick={() => setSetting(true)} className="px-4 py-2 rounded-lg bg-getmeds-blue text-white text-xs font-bold hover:bg-getmeds-blue-dark">
+          Set up two-factor sign-in
+        </button>
+      )}
+      {!on && setting && (
+        <TwoFactorSetup
+          onCancel={() => setSetting(false)}
+          onDone={async () => { await refreshUser(); setSetting(false); toast.success('Two-factor sign-in is on.'); }}
+        />
+      )}
+
+      {on && !user?.totp_required && !disabling && (
+        <button type="button" onClick={() => setDisabling(true)} className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-ink-primary hover:bg-slate-50">
+          Turn off
+        </button>
+      )}
+      {on && disabling && (
+        <form onSubmit={turnOff} className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+          <Field label="Password">
+            <input type="password" autoComplete="current-password" required className={inputClass}
+              value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} />
+          </Field>
+          <Field label="Code from your app">
+            <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} required className={`${inputClass} font-mono tracking-widest`}
+              value={form.code} onChange={(e) => setForm((f) => ({ ...f, code: e.target.value.replace(/\D/g, '').slice(0, 6) }))} />
+          </Field>
+          <div className="sm:col-span-2 flex gap-2">
+            <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold hover:bg-red-700 disabled:opacity-50">
+              {busy ? 'Turning off…' : 'Turn off two-factor sign-in'}
+            </button>
+            <button type="button" disabled={busy} onClick={() => setDisabling(false)} className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-ink-primary hover:bg-slate-50">
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+};
+
 const ProfilePage = () => {
-  const { user, refreshUser } = useAuth();
+  const { user, refreshUser, adoptSession } = useAuth();
   const push = usePushNotifications();
 
   const [profileForm, setProfileForm] = useState({
@@ -146,11 +230,13 @@ const ProfilePage = () => {
 
     setIsSavingPassword(true);
     try {
-      await client.patch('/api/auth/password', {
+      const { data } = await client.patch('/api/auth/password', {
         current_password: passwordForm.current_password,
         new_password: passwordForm.new_password,
       });
-      toast.success('Password updated.');
+      // Dec 4, 2026: a new password signs out every other device; this tab gets a fresh token.
+      if (data.data?.token) adoptSession(data.data);
+      toast.success('Password updated. Other devices were signed out.');
       setPasswordForm({ current_password: '', new_password: '', confirm: '' });
     } catch (err) {
       toast.error(err.response?.data?.error?.message || 'Could not update password.');
@@ -430,6 +516,9 @@ const ProfilePage = () => {
           )}
         </div>
       </div>
+
+      {/* Dec 4, 2026: two-factor sign-in */}
+      <TwoFactorCard user={user} refreshUser={refreshUser} />
     </div>
   );
 };

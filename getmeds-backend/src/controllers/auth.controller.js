@@ -134,9 +134,114 @@ const SUB_DIVISIONS_BY_DIVISION = {
   URO: ['CEBU', 'COMMONWEALTH', 'DAVAO', 'KALAW', 'NCL', 'SOUTH LUZON', 'TMC ORTIGAS'],
 };
 
+// Dec 4, 2026: `tv` (token_version) lets one change (Admin reset, password change) end every session.
 function issueToken(user) {
-  return jwt.sign({ id: user.id, role: user.role }, SECRET, { expiresIn: '24h' });
+  return jwt.sign({ id: user.id, role: user.role, tv: Number(user.token_version || 0) }, SECRET, { expiresIn: '24h' });
 }
+
+/** What the app gets about the signed-in account (same fields as requireAuth gives /me). */
+const sessionUser = (user) => ({
+  id: user.id,
+  name: user.name,
+  email: user.email,
+  role: user.role,
+  salesperson: user.salesperson || null,
+  division: user.division || null,
+  sub_division: user.sub_division || null,
+  totp_enabled: Number(user.totp_enabled) === 1,
+  totp_required: Number(user.totp_required) === 1,
+  must_change_password: Number(user.must_change_password) === 1
+});
+
+// ── Dec 4, 2026: two-factor sign-in (services/totp.js) ─────────────────────────────────────────
+const totp = require('../services/totp');
+const QRCode = require('qrcode');
+const { clearUserCache } = require('../middleware/auth');
+const { hasColumn } = require('../services/schemaColumns');
+const MFA_MAX_TRIES = 5;
+const MFA_LOCK_MIN = 15;
+const nowIso = () => new Date().toISOString();
+const fail = (res, status, code, message) => res.status(status).json({ success: false, error: { code, message } });
+
+/**
+ * Checks a 6-digit code for this account, counting wrong ones (5 in a row lock code entry for 15
+ * minutes). `secretStored` is the encrypted secret to check against. Returns null when right, else
+ * the response already sent.
+ */
+async function checkCode(res, user, code, secretStored) {
+  if (user.mfa_locked_until && new Date(user.mfa_locked_until) > new Date()) {
+    const mins = Math.ceil((new Date(user.mfa_locked_until) - Date.now()) / 60000);
+    return fail(res, 429, 'MFA_LOCKED', `Too many wrong codes. Try again in ${mins} minute${mins === 1 ? '' : 's'}.`);
+  }
+  const step = totp.verify(totp.decrypt(secretStored), code, { lastStep: user.totp_last_step });
+  if (step == null) {
+    const tries = Number(user.mfa_failed || 0) + 1;
+    if (tries >= MFA_MAX_TRIES) {
+      await db.prepare('UPDATE users SET mfa_failed = 0, mfa_locked_until = ? WHERE id = ?')
+        .run(new Date(Date.now() + MFA_LOCK_MIN * 60000).toISOString(), user.id);
+      return fail(res, 429, 'MFA_LOCKED', `Too many wrong codes. Try again in ${MFA_LOCK_MIN} minutes.`);
+    }
+    await db.prepare('UPDATE users SET mfa_failed = ? WHERE id = ?').run(tries, user.id);
+    return fail(res, 401, 'INVALID_CODE', `That code is not right. ${MFA_MAX_TRIES - tries} tries left.`);
+  }
+  await db.prepare('UPDATE users SET mfa_failed = 0, mfa_locked_until = NULL, totp_last_step = ? WHERE id = ?').run(step, user.id);
+  return null;
+}
+
+/** POST /api/auth/login/2fa { mfa_token, code } — the second half of signing in. */
+exports.loginTwoFactor = async (req, res, next) => {
+  try {
+    let decoded;
+    try { decoded = jwt.verify(String(req.body.mfa_token || ''), SECRET); } catch { decoded = null; }
+    if (!decoded || decoded.purpose !== 'mfa') return fail(res, 401, 'MFA_EXPIRED', 'This sign-in has expired. Please enter your password again.');
+    const user = await db.prepare('SELECT * FROM users WHERE id = ? AND is_active = 1').get(decoded.id);
+    if (!user || Number(user.totp_enabled) !== 1 || Number(decoded.tv || 0) !== Number(user.token_version || 0)) {
+      return fail(res, 401, 'MFA_EXPIRED', 'This sign-in has expired. Please enter your password again.');
+    }
+    if (await checkCode(res, user, req.body.code, user.totp_secret)) return;
+    res.json({ success: true, data: { token: issueToken(user), user: sessionUser(user) } });
+  } catch (err) { next(err); }
+};
+
+/** GET /api/auth/2fa/setup — a new secret and QR to scan (kept until it is confirmed). */
+exports.twoFactorSetup = async (req, res, next) => {
+  try {
+    const user = await db.prepare('SELECT id, email, totp_enabled FROM users WHERE id = ?').get(req.user.id);
+    if (Number(user.totp_enabled) === 1) return fail(res, 409, 'ALREADY_ON', 'Two-factor sign-in is already on.');
+    const secret = totp.generateSecret();
+    await db.prepare('UPDATE users SET totp_secret = ?, totp_last_step = NULL WHERE id = ?').run(totp.encrypt(secret), user.id);
+    const url = totp.otpauthUrl(secret, user.email);
+    const qr = await QRCode.toDataURL(url, { margin: 1, width: 220 });
+    res.json({ success: true, data: { secret: secret.replace(/(.{4})/g, '$1 ').trim(), otpauth_url: url, qr, issuer: totp.ISSUER } });
+  } catch (err) { next(err); }
+};
+
+/** POST /api/auth/2fa/enable { code } — the first code from the app turns 2FA on. */
+exports.twoFactorEnable = async (req, res, next) => {
+  try {
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (Number(user.totp_enabled) === 1) return fail(res, 409, 'ALREADY_ON', 'Two-factor sign-in is already on.');
+    if (!user.totp_secret) return fail(res, 400, 'NO_SETUP', 'Start the setup first.');
+    if (await checkCode(res, user, req.body.code, user.totp_secret)) return;
+    await db.prepare('UPDATE users SET totp_enabled = 1, totp_enabled_at = ? WHERE id = ?').run(nowIso(), user.id);
+    clearUserCache();
+    res.json({ success: true, data: { message: 'Two-factor sign-in is on.' } });
+  } catch (err) { next(err); }
+};
+
+/** POST /api/auth/2fa/disable { password, code } — turn it off (not when Admin requires it). */
+exports.twoFactorDisable = async (req, res, next) => {
+  try {
+    const user = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (Number(user.totp_enabled) !== 1) return fail(res, 409, 'ALREADY_OFF', 'Two-factor sign-in is not on.');
+    if (Number(user.totp_required) === 1) return fail(res, 403, 'MFA_REQUIRED_BY_ADMIN', 'Your administrator requires two-factor sign-in on this account.');
+    if (!bcrypt.compareSync(String(req.body.password || ''), user.password_hash)) return fail(res, 401, 'INVALID_CREDENTIALS', 'Password is incorrect.');
+    if (await checkCode(res, user, req.body.code, user.totp_secret)) return;
+    await db.prepare('UPDATE users SET totp_enabled = 0, totp_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL WHERE id = ?').run(user.id);
+    clearUserCache();
+    res.json({ success: true, data: { message: 'Two-factor sign-in is off.' } });
+  } catch (err) { next(err); }
+};
 
 exports.login = async (req, res, next) => {
   try {
@@ -182,26 +287,16 @@ exports.login = async (req, res, next) => {
       });
     }
 
-    const token = issueToken(user);
-    res.json({
-      success: true,
-      data: {
-        token,
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          role: user.role,
-          // Sep 2, 2026: same set requireAuth attaches, so a session started
-          // by logging in and one restored from /api/auth/me carry the same
-          // fields. Without this the New Order form's Salesperson would be
-          // blank until the next page reload.
-          salesperson: user.salesperson || null,
-          division: user.division || null,
-          sub_division: user.sub_division || null
-        }
-      }
-    });
+    // Dec 4, 2026: with 2FA on, the password only earns a 5-minute ticket to enter the code.
+    if (Number(user.totp_enabled) === 1) {
+      const mfaToken = jwt.sign({ id: user.id, purpose: 'mfa', tv: Number(user.token_version || 0) }, SECRET, { expiresIn: '5m' });
+      return res.json({ success: true, data: { mfa_required: true, mfa_token: mfaToken } });
+    }
+
+    // Sep 2, 2026: the user carries the same set requireAuth attaches (sessionUser), so a session
+    // started by logging in and one restored from /api/auth/me match. Dec 4, 2026: with the 2FA /
+    // password-change flags, which the app uses to show "set up 2FA" / "set a new password" first.
+    res.json({ success: true, data: { token: issueToken(user), user: sessionUser(user) } });
   } catch (err) {
     next(err);
   }
@@ -314,9 +409,8 @@ exports.updateProfile = async (req, res, next) => {
  * Requires the current password, checked against the stored hash, so a
  * hijacked-but-still-logged-in session cannot silently lock the real owner
  * out by changing it to something only the attacker knows. Same
- * MIN_PASSWORD_LENGTH as account creation. Does not re-issue a token — the JWT only
- * carries id/role, neither of which this touches, so the current session
- * stays valid exactly as it was.
+ * MIN_PASSWORD_LENGTH as account creation. Dec 4, 2026: re-issues the token (token_version moves,
+ * which signs out every other device).
  */
 exports.changePassword = async (req, res, next) => {
   try {
@@ -353,10 +447,20 @@ exports.changePassword = async (req, res, next) => {
       });
     }
 
+    // Dec 4, 2026: a new password ends every other session (token_version), clears Admin's
+    // "change it at next sign-in", and hands this tab a fresh token so it stays signed in.
     const hash = bcrypt.hashSync(newPassword, 10);
-    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user.id);
+    if (await hasColumn('users', 'token_version')) {
+      await db.prepare(
+        'UPDATE users SET password_hash = ?, must_change_password = 0, password_changed_at = ?, token_version = token_version + 1 WHERE id = ?'
+      ).run(hash, nowIso(), req.user.id);
+    } else {
+      await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, req.user.id); // before migrate:pg
+    }
+    clearUserCache();
+    const fresh = await db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
 
-    res.json({ success: true, data: { message: 'Password updated.' } });
+    res.json({ success: true, data: { message: 'Password updated.', token: issueToken(fresh), user: sessionUser(fresh) } });
   } catch (err) {
     next(err);
   }

@@ -39,6 +39,12 @@ router.post('/users/:id/sales-move/apply', salesMove.apply);
 
 // Route to deactivate a user (Soft Delete): PATCH /api/admin/users/:id/deactivate
 router.patch('/users/:id/deactivate', adminController.deactivateUser);
+// Dec 4, 2026: sign-in security: require 2FA, reset 2FA (lost phone), temporary password.
+const userSecurity = require('../controllers/userSecurity.controller');
+router.post('/users/require-2fa-role', userSecurity.requireTwoFactorForRole);
+router.patch('/users/:id/require-2fa', userSecurity.requireTwoFactor);
+router.post('/users/:id/reset-2fa', userSecurity.resetTwoFactor);
+router.post('/users/:id/temp-password', userSecurity.setTempPassword);
 
 // Sep 9, 2026: the sign-up approval queue.
 //
