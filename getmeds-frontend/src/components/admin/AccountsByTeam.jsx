@@ -138,7 +138,9 @@ function channelRows(h, c, usersById) {
           rows.push({
             key: `c${c.id}-t${t.id}-${a.id}`, level, kind: 'rep', name: a.name, user: { id: a.id, name: a.name, role: a.role },
             handles: t.person_label || '', zoho: t.zoho_salesperson, hq: t.hq, status: accStatus(a.id),
-            tl: a.team_lead_matches, tlName: a.team_lead_name, act: move,
+            tl: a.team_lead_matches, tlName: a.team_lead_name, act: move, accountId: a.id,
+            // Dec 5, 2026: who "TL differs" can be fixed to: the team lead this row sits under.
+            leadName: m.user ? m.name : null,
             alsoIn: a.also_in || [],
           });
         }
@@ -292,7 +294,7 @@ const EditorDialog = ({ editor, users, onClose, onSaved }) => {
 
 const linkBtn = 'text-[12px] font-semibold text-getmeds-blue hover:text-getmeds-blue-dark disabled:opacity-50';
 
-const Row = ({ r, onOpen, actions }) => {
+const Row = ({ r, onOpen, actions, onFixTl }) => {
   const clickable = Boolean(r.user);
   const k = KIND[r.kind];
   return (
@@ -325,7 +327,17 @@ const Row = ({ r, onOpen, actions }) => {
           <span className="inline-flex items-center gap-1.5">
             <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${TONE[r.status.tone]}`}>{r.status.text}</span>
             {r.tl === true && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" aria-label="Team Lead matches the sheet" />}
-            {r.tl === false && <span className="text-[10.5px] font-semibold text-amber-700" title={r.tlName ? `Team Lead set: ${r.tlName}` : 'No Team Lead set'}>TL differs</span>}
+            {r.tl === false && (onFixTl && r.leadName ? (
+              // Dec 5, 2026: one click sets their Team Lead to the lead they sit under (it used to
+              // only say so, and the fix was in another screen).
+              <button type="button" onClick={(e) => { e.stopPropagation(); onFixTl(r); }}
+                className="text-[10.5px] font-semibold text-amber-700 underline decoration-dotted hover:text-amber-900"
+                title={`Team Lead now: ${r.tlName || 'none'}. Click to set it to ${r.leadName}.`}>
+                TL differs · set to {r.leadName}
+              </button>
+            ) : (
+              <span className="text-[10.5px] font-semibold text-amber-700" title={r.tlName ? `Team Lead set: ${r.tlName}` : 'No Team Lead set'}>TL differs</span>
+            ))}
           </span>
         )}
       </td>
@@ -757,6 +769,24 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
     return { sections, others, divisions: groupDivisions(sections) };
   }, [data, users, usersById]);
 
+  // Dec 5, 2026: set the Team Lead of these accounts to the lead they sit under in the structure
+  // (POST team-lead-plan/apply, the same rule the Team Structure tab's preview uses).
+  const fixTeamLeads = async (rowsToFix) => {
+    const list = Array.isArray(rowsToFix) ? rowsToFix : [rowsToFix];
+    try {
+      const { data } = await client.post('/api/admin/team-structure/team-lead-plan/apply', { account_ids: list.map((r) => r.accountId) });
+      const { applied = [], skipped = [] } = data.data || {};
+      if (applied.length) toast.success(applied.length === 1 ? `${list[0].name}'s Team Lead is now ${list[0].leadName}.` : `Team Lead set on ${applied.length} people.`);
+      if (skipped.length) {
+        const why = { manager_not_team_lead: "the lead's account is not a Team Lead", manager_has_no_account: 'that lead has no account', multiple_managers: 'they sit under more than one lead' };
+        toast.error(`${skipped.length} not changed: ${[...new Set(skipped.map((x) => why[x.reason] || x.reason))].join('; ')}.`);
+      }
+      await refresh();
+    } catch (err) {
+      toast.error(errorText(err, 'Could not set the Team Lead.'));
+    }
+  };
+
   const run = async (fn, okMsg) => {
     try { await fn(); toast.success(okMsg); await refresh(); } catch (err) { toast.error(errorText(err, 'Could not do that.')); }
   };
@@ -834,8 +864,15 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
           </span>
         );
       }
+      const differing = s.rows.filter((x) => x.act && x.act.type === 'rep' && x.act.from.id === a.manager.id && x.tl === false && x.leadName);
       return (
         <span className="inline-flex gap-3">
+          {differing.length > 1 && (
+            <button type="button" className="text-[12px] font-semibold text-amber-700 hover:text-amber-900" onClick={() => fixTeamLeads(differing)}
+              title={`Set the Team Lead of ${differing.map((x) => x.name).join(', ')} to ${a.manager.name}`}>
+              Set as Team Lead of {differing.length}
+            </button>
+          )}
           <button type="button" className={`${linkBtn} inline-flex items-center gap-0.5`} onClick={() => setAddingPerson({ manager: a.manager, channel: s.c })}>
             <Plus className="w-3 h-3" />Person
           </button>
@@ -979,7 +1016,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
                 <tr>{HEADERS.map((h, i) => <th key={i} className="text-left px-3.5 py-2 text-[11px] uppercase tracking-wide text-ink-secondary font-semibold">{h}</th>)}</tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {s.rows.map((r) => <Row key={r.key} r={r} onOpen={onOpen} actions={actionsFor(s)} />)}
+                {s.rows.map((r) => <Row key={r.key} r={r} onOpen={onOpen} actions={actionsFor(s)} onFixTl={fixTeamLeads} />)}
               </tbody>
             </table>
           </div>

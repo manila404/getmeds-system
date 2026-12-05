@@ -140,6 +140,11 @@ const SalesMoveDialog = ({ userId, onClose, onDone }) => {
                 <Label>Reports to</Label>
                 <select className={inputCls} value={form.team_lead_id} onChange={(e) => set({ team_lead_id: e.target.value })} disabled={busy}>
                   <option value="">Nobody</option>
+                  {/* Dec 5, 2026: their current Team Lead may no longer be one (e.g. made Admin). Show
+                      them instead of the select silently reading "Nobody". */}
+                  {p.team_lead && !info.choices.team_leads.some((t) => String(t.id) === String(p.team_lead.id)) && (
+                    <option value={p.team_lead.id}>{p.team_lead.name} (no longer a Team Lead)</option>
+                  )}
                   {info.choices.team_leads.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
