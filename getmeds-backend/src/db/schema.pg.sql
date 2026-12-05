@@ -1604,6 +1604,10 @@ ALTER TABLE products ADD COLUMN IF NOT EXISTS unit_cost_synced_at TEXT;
 ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS roi_returns_pct NUMERIC(5,2) NOT NULL DEFAULT 0;
 ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS actual_results TEXT;
 ALTER TABLE ma_approval_steps ADD COLUMN IF NOT EXISTS round INTEGER NOT NULL DEFAULT 1;
+-- Dec 5, 2026: the clients the activity is aimed at (hospitals, doctors …), tagged from Customers:
+-- JSON [{customer_id, name, category}], names kept as tagged. Only a record of who the expected
+-- return (fund × 10) is expected from; nothing else reads it.
+ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS target_customers TEXT;
 ALTER TABLE ma_approval_steps DROP CONSTRAINT IF EXISTS ma_approval_steps_status_check;
 ALTER TABLE ma_approval_steps ADD CONSTRAINT ma_approval_steps_status_check CHECK (status IN (
   'waiting', 'pending', 'approved', 'returned', 'rejected', 'skipped', 'cancelled'));

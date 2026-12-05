@@ -57,5 +57,6 @@ router.post('/:id/liquidation/return', requireRole('finance', 'admin'), c.return
 router.post('/:id/post-advance', requireRole('finance', 'admin'), c.postAdvance);
 router.post('/:id/post-liquidation', requireRole('finance', 'admin'), c.postLiquidation);
 router.put('/:id/actuals', requireRole('finance', 'admin'), c.recordActuals);
+router.put('/:id/targets', requireRole(...ALL), c.setTargets);
 
 module.exports = router;

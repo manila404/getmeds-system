@@ -11,6 +11,7 @@ import DraftBanner from '../../components/ui/DraftBanner';
 import client from '../../api/client';
 import { peso, errText, checkFiles, uploadMaFile } from './maShared';
 import RomiPanel, { TargetRow } from './RomiPanel';
+import TargetClients from './TargetClients';
 
 /**
  * New Marketing Activity (Dec 3, 2026): the MKTG request form. Same questions as the old Google Form
@@ -99,6 +100,8 @@ const MarketingFormPage = () => {
   });
   const { data: products = [] } = useProducts();
   const [included, setIncluded] = useState([]);
+  // Dec 5, 2026: target clients tagged from Customers (chips).
+  const [targets, setTargets] = useState([]);
   // Dec 4, 2026: what the fund is for, and receipts (required for a reimbursement).
   const [receipts, setReceipts] = useState([]);
   const [acks, setAcks] = useState([]); // sponsorship: the sponsored party's acknowledgement letter
@@ -137,6 +140,7 @@ const MarketingFormPage = () => {
     setTypes(t.filter((x) => known.includes(x)));
     setOther(t.filter((x) => !known.includes(x)).map((x) => x.replace(/^Other:\s*/, '')).join(', '));
     setIncluded(splitNames(m.personnel_included));
+    setTargets(Array.isArray(m.target_customers) ? m.target_customers : []);
 
     if (m.roi_items?.length) setRoi(m.roi_items.map((r) => ({ product: r.product, product_id: r.product_id || null, sku: r.sku || '', price: r.price ?? '', qty: r.qty ?? '', discount_pct: Number(r.discount_pct) ? String(r.discount_pct) : '' })));
     setReturnsPct(Number(m.roi_returns_pct) ? String(m.roi_returns_pct) : '');
@@ -155,7 +159,7 @@ const MarketingFormPage = () => {
 
   // Dec 4, 2026: unfinished entries are kept in this browser for a few hours (hooks/useFormDraft.js).
   const draft = useFormDraft(editing ? `ma-form:edit:${editId}` : 'ma-form:new',
-    { f, types, other, roi, included, returnsPct, resubmitNote },
+    { f, types, other, roi, included, returnsPct, resubmitNote, targets },
     {
       enabled: editing ? loaded : suggestApplied,
       note: 'Attached files and receipts are not kept; add them again.',
@@ -165,6 +169,7 @@ const MarketingFormPage = () => {
         setOther(d.other || '');
         if (Array.isArray(d.roi) && d.roi.length) setRoi(d.roi);
         if (Array.isArray(d.included)) setIncluded(d.included);
+        if (Array.isArray(d.targets)) setTargets(d.targets);
         setReturnsPct(d.returnsPct || '');
         setResubmitNote(d.resubmitNote || '');
       }
@@ -232,6 +237,7 @@ const MarketingFormPage = () => {
         target_attendees: f.target_attendees === '' ? '' : Number(f.target_attendees),
         personnel_in_charge: undefined, // the server fills in the requester
         personnel_included: included,
+        target_customers: targets.map((t) => t.customer_id),
         activity_types: activityTypes,
         particulars: [], // Dec 4, 2026: one amount only (the item list was removed)
         roi_items: roiPayload(roi),
@@ -338,6 +344,10 @@ const MarketingFormPage = () => {
             <PeoplePicker value={included} onChange={setIncluded} options={team?.people || []} />
           </Field>
           <Field title="Target client / client group" required><input required className={input} value={f.target_client} onChange={set('target_client')} maxLength={300} /></Field>
+          <Field title="Tag target clients" className="sm:col-span-2"
+            hint="The hospitals, doctors and other clients the expected return (fund × 10) is expected from. Pick from Customers; if one is not there yet, create them from the search.">
+            <TargetClients value={targets} onChange={setTargets} expectedReturn={target.expected_return} />
+          </Field>
           <Field title="Target location" required><input required className={input} value={f.target_location} onChange={set('target_location')} maxLength={300} /></Field>
           <Field title="Target number of attendees" required><input required type="number" min="0" step="1" className={input} value={f.target_attendees} onChange={set('target_attendees')} /></Field>
           <div className="grid grid-cols-2 gap-3">

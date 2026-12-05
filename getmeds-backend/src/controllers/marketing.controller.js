@@ -34,6 +34,8 @@ exports.team = wrap((req) => svc.teamOptions(req.user));
 // Finance recording the actual sales after the liquidation.
 exports.romiPreview = wrap((req) => svc.romiPreview(req.user, body(req)));
 exports.recordActuals = wrap((req) => svc.recordActuals(req.user, id(req), body(req)));
+// Dec 5, 2026: tag the target clients (hospitals, doctors …) from Customers.
+exports.setTargets = wrap((req) => svc.setTargets(req.user, id(req), body(req)));
 exports.list = wrap((req) => svc.list(req.user, { scope: String(req.query.scope || 'mine'), status: req.query.status }));
 exports.create = wrap((req) => svc.create(req.user, body(req)));
 exports.detail = wrap((req) => svc.detail(req.user, id(req)));

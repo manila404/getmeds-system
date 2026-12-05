@@ -955,4 +955,32 @@ describe('Marketing Activities', () => {
       await db.prepare('DELETE FROM users WHERE id = ?').run(tl2);
     }
   });
+
+  // Dec 5, 2026: target clients tagged from Customers, on filing and afterwards.
+  it('tags target clients from Customers, keeps their names, and lets the requester change them', async () => {
+    const c1 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Tag Test Hospital', 'credit', 'hospital')").run()).lastInsertRowid;
+    const c2 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Dr. Tag Test', 'credit', 'doctor')").run()).lastInsertRowid;
+    try {
+      const res = await file({ ...FORM, target_customers: [c1, c2, c1] });
+      expect(res.status).toBe(200);
+      const ma = res.body.data.ma;
+      expect(ma.target_customers).toEqual([
+        { customer_id: c1, name: 'Tag Test Hospital', category: 'hospital' },
+        { customer_id: c2, name: 'Dr. Tag Test', category: 'doctor' }
+      ]);
+      expect(res.body.data.can.tag_targets).toBe(true);
+
+      expect((await file({ ...FORM, target_customers: [999999999] })).status).toBe(400);
+
+      const put = (body, who = medrep) => request(app).put(`/api/marketing/${ma.id}/targets`).set(auth(who)).send(body);
+      const only = await put({ target_customers: [c2] });
+      expect(only.status).toBe(200);
+      expect(only.body.data.ma.target_customers.map((t) => t.customer_id)).toEqual([c2]);
+      expect((await put({ target_customers: [c1] }, medrep2)).status).toBe(403);
+      const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'targets_tagged'").get(ma.id);
+      expect(ev.note).toMatch(/Dr\. Tag Test .*was: Tag Test Hospital, Dr\. Tag Test/);
+    } finally {
+      await db.prepare('DELETE FROM customers WHERE id IN (?, ?)').run(c1, c2);
+    }
+  });
 });

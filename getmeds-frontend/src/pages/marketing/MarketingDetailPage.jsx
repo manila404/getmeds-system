@@ -11,6 +11,7 @@ import IconAction from '../../components/ui/IconAction';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL, useMarketingLive } from './maShared';
 import RomiPanel from './RomiPanel';
+import TargetClients from './TargetClients';
 import FilePreview from './FilePreview';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
@@ -193,6 +194,14 @@ const MarketingDetailPage = () => {
     onError: (err) => toast.error(errText(err, 'That did not work.'), { duration: 9000 })
   });
   const withdraw = useMutation(act('withdraw', {}, () => toast.success('Withdrawn.')));
+  // Dec 5, 2026: tag target clients (chips), any time before the MKTG is closed.
+  const [taggingOpen, setTaggingOpen] = useState(false);
+  const [tags, setTags] = useState([]);
+  const saveTags = useMutation({
+    mutationFn: (list) => client.put(`/api/marketing/${id}/targets`, { target_customers: list.map((t) => t.customer_id) }).then((r) => r.data?.data),
+    onSuccess: () => { refresh(); setTaggingOpen(false); toast.success('Target clients saved.'); },
+    onError: (err) => toast.error(errText(err, 'Could not save the target clients.'), { duration: 9000 })
+  });
   const resend = useMutation(act('resend-approval', {}, (r) => toast.success(
     (r.delivered ? `A new link was emailed to ${r.sent_to}.` : `A new link was made for ${r.sent_to}, but email is not set up on the server, so it was only logged.`) +
     (r.on_screen ? ' It also shows on their screen in Getmeds.' : ''), { duration: 8000 })));
@@ -442,6 +451,32 @@ const MarketingDetailPage = () => {
                 <Row k="Personnel in-charge">{ma.personnel_in_charge}</Row>
                 <Row k="Personnel included">{ma.personnel_included}</Row>
                 <Row k="Target client / group">{ma.target_client}</Row>
+                {/* Dec 5, 2026: the clients tagged from Customers that the expected return is aimed at. */}
+                <Row k="Tagged target clients">
+                  {taggingOpen ? (
+                    <div className="space-y-2">
+                      <TargetClients value={tags} onChange={setTags} expectedReturn={data.romi?.projected?.target?.expected_return} disabled={saveTags.isPending} />
+                      <div className="flex gap-2">
+                        <button type="button" disabled={saveTags.isPending} onClick={() => saveTags.mutate(tags)}
+                          className="px-3 py-1.5 rounded-md bg-getmeds-blue text-white text-xs font-semibold hover:bg-getmeds-blue-hover disabled:opacity-50">
+                          {saveTags.isPending ? 'Saving…' : 'Save tags'}
+                        </button>
+                        <button type="button" disabled={saveTags.isPending} onClick={() => setTaggingOpen(false)}
+                          className="px-3 py-1.5 rounded-md border border-slate-200 text-xs font-semibold text-ink-secondary hover:bg-surface">Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <TargetClients value={ma.target_customers || []} expectedReturn={data.romi?.projected?.target?.expected_return} />
+                      {can.tag_targets && (
+                        <button type="button" onClick={() => { setTags(ma.target_customers || []); setTaggingOpen(true); }}
+                          className="text-xs font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
+                          {(ma.target_customers || []).length ? 'Edit tags' : '+ Tag target clients'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </Row>
                 <Row k="Target location">{ma.target_location}</Row>
                 <Row k="Target attendees">{String(ma.target_attendees ?? '')}</Row>
                 <Row k="Dates">{`${fmtDate(ma.start_date)} to ${fmtDate(ma.end_date)}`}</Row>

@@ -396,7 +396,10 @@ async function detail(user, id) {
       post_advance: FINANCE.includes(r) && ma.status === 'for_finance',
       post_liquidation: FINANCE.includes(r) && ma.status === 'liquidation_submitted',
       return_liquidation: FINANCE.includes(r) && ma.status === 'liquidation_submitted',
-      record_actuals: FINANCE.includes(r) && ['liquidation_submitted', 'closed', 'awaiting_receipt'].includes(ma.status)
+      record_actuals: FINANCE.includes(r) && ['liquidation_submitted', 'closed', 'awaiting_receipt'].includes(ma.status),
+      // Dec 5, 2026: target clients are tags only: the requester (or Admin / Management) can change
+      // them at any point before the MKTG is closed, rejected or withdrawn.
+      tag_targets: (mine || ['admin', 'management'].includes(r)) && !['closed', 'rejected', 'withdrawn'].includes(ma.status)
     },
     romi: await romiFor(ma, liq, level)
   };
@@ -549,6 +552,7 @@ function shape(ma) {
     particulars: json(ma.particulars, []),
     roi_items: json(ma.roi_items, []),
     advance_lines: json(ma.advance_lines, []),
+    target_customers: json(ma.target_customers, []),
     actual_results: undefined // Dec 4, 2026: only through romiFor(), filtered by role
   };
 }
@@ -996,6 +1000,25 @@ function parseRows(v, max, mapRow, what) {
   return v.map(mapRow).filter(Boolean);
 }
 
+/**
+ * Dec 5, 2026: the tagged target clients: customer ids (or {customer_id}) from Customers. Each must
+ * exist; its name and category are kept as tagged. Up to 50, no repeats.
+ */
+const MAX_TARGETS = 50;
+async function parseTargets(v) {
+  if (v === undefined || v === null || v === '') return [];
+  if (!Array.isArray(v)) fail(400, 'VALIDATION_ERROR', 'Target clients must be a list.');
+  const ids = [...new Set(v.map((x) => Number(x && typeof x === 'object' ? x.customer_id ?? x.id : x)))];
+  if (ids.some((n) => !Number.isInteger(n) || n <= 0)) fail(400, 'VALIDATION_ERROR', 'Choose target clients from Customers.');
+  if (ids.length > MAX_TARGETS) fail(400, 'VALIDATION_ERROR', `Tag up to ${MAX_TARGETS} target clients.`);
+  if (!ids.length) return [];
+  const rows = await db.prepare('SELECT id, name, category FROM customers WHERE id = ANY(?)').all([ids]);
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const missing = ids.filter((n) => !byId.has(n));
+  if (missing.length) fail(400, 'VALIDATION_ERROR', 'A tagged client is not in Customers any more. Remove it and tag again.');
+  return ids.map((n) => ({ customer_id: n, name: byId.get(n).name, category: byId.get(n).category || null }));
+}
+
 async function validateForm(body) {
   const b = body || {};
   const opts = await journalFields();
@@ -1098,6 +1121,7 @@ async function validateForm(body) {
   out.particulars = particulars;
   out.roi_items = roi;
   out.total_requested = total;
+  out.target_customers = await parseTargets(b.target_customers);
   return out;
 }
 
@@ -1165,13 +1189,14 @@ async function create(user, body) {
       `INSERT INTO ma_requests (ma_number, status, requester_id, department, area, date_needed, activity_types, title, purpose,
          description, personnel_in_charge, personnel_included, target_client, target_location, target_attendees, start_date,
          end_date, particulars, total_requested, roi_items, roi_remarks, bank_details, roi_returns_pct,
-         request_type, bank_account_name, bank_account_number, bank_name, created_at, updated_at)
-       VALUES (?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         request_type, bank_account_name, bank_account_number, bank_name, target_customers, created_at, updated_at)
+       VALUES (?, 'pending_approval', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       n, user.id, f.department, f.area, f.date_needed, JSON.stringify(f.activity_types), f.title, f.purpose, f.description,
       f.personnel_in_charge, f.personnel_included, f.target_client, f.target_location, f.target_attendees, f.start_date,
       f.end_date, JSON.stringify(f.particulars), f.total_requested, JSON.stringify(f.roi_items), f.roi_remarks, f.bank_details,
-      f.roi_returns_pct, f.request_type, f.bank_account_name, f.bank_account_number, f.bank_name, nowIso(), nowIso()
+      f.roi_returns_pct, f.request_type, f.bank_account_name, f.bank_account_number, f.bank_name,
+      JSON.stringify(f.target_customers), nowIso(), nowIso()
     );
     const maId = res.lastInsertRowid;
     await insertSteps(maId, 1, steps);
@@ -1224,13 +1249,15 @@ async function resubmit(user, id, body) {
               activity_types = ?, title = ?, purpose = ?, description = ?, personnel_in_charge = ?, personnel_included = ?,
               target_client = ?, target_location = ?, target_attendees = ?, start_date = ?, end_date = ?, particulars = ?,
               total_requested = ?, roi_items = ?, roi_remarks = ?, bank_details = ?, roi_returns_pct = ?,
-              request_type = ?, bank_account_name = ?, bank_account_number = ?, bank_name = ?, return_note = NULL, updated_at = ?
+              request_type = ?, bank_account_name = ?, bank_account_number = ?, bank_name = ?, target_customers = ?,
+              return_note = NULL, updated_at = ?
         WHERE id = ? AND status = 'returned'`
     ).run(
       f.department, f.area, f.date_needed, JSON.stringify(f.activity_types), f.title, f.purpose, f.description,
       f.personnel_in_charge, f.personnel_included, f.target_client, f.target_location, f.target_attendees, f.start_date,
       f.end_date, JSON.stringify(f.particulars), f.total_requested, JSON.stringify(f.roi_items), f.roi_remarks, f.bank_details,
-      f.roi_returns_pct, f.request_type, f.bank_account_name, f.bank_account_number, f.bank_name, nowIso(), ma.id
+      f.roi_returns_pct, f.request_type, f.bank_account_name, f.bank_account_number, f.bank_name,
+      JSON.stringify(f.target_customers), nowIso(), ma.id
     );
     if (r.changes !== 1) fail(409, 'NOT_RETURNED', 'It was already resubmitted or withdrawn.');
     const round = Number((await db.prepare('SELECT round FROM ma_requests WHERE id = ?').get(ma.id)).round);
@@ -1834,6 +1861,22 @@ async function runReminders(now = new Date()) {
 }
 
 
+/** Dec 5, 2026: change the tagged target clients of an MKTG (see can.tag_targets). */
+async function setTargets(user, id, body) {
+  const ma = await loadMa(id);
+  const allowed = (ma.requester_id === user.id || ['admin', 'management'].includes(role(user)))
+    && !['closed', 'rejected', 'withdrawn'].includes(ma.status);
+  if (!allowed) fail(403, 'FORBIDDEN', 'Only the requester, Admin or Management can tag target clients, before the MKTG is closed.');
+  const targets = await parseTargets((body || {}).target_customers);
+  const before = json(ma.target_customers, []);
+  const names = (list) => list.map((t) => t.name).join(', ') || 'none';
+  await db.transaction(async () => {
+    await db.prepare('UPDATE ma_requests SET target_customers = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(targets), nowIso(), ma.id);
+    await logEvent(ma.id, 'targets_tagged', { actor: actorOf(user), label: roleLabel(user), note: `Target clients: ${names(targets)} (was: ${names(before)})` });
+  })();
+  return detail(user, ma.id);
+}
+
 // ─── Re-routing open approvals after a team change (Dec 5, 2026) ───────────
 //
 // The approvers are worked out from the team structure when an MA is filed (buildSteps). When
@@ -1949,6 +1992,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute,
+  runReminders, rerouteOpen, scheduleReroute, setTargets,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };
