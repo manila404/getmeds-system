@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, Plus, X, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import client from '../../api/client';
 import ManagerAccessTable from './ManagerAccessTable';
@@ -178,6 +178,65 @@ function channelRows(h, c, usersById) {
     repRows(m, 3);
   }
   return { rows, placed };
+}
+
+
+/* ── search and sort (Dec 5, 2026) ─────────────────────────────────────────
+ * The channel table is a tree: approvers, then the head and team leads, each followed by
+ * their salespeople. Search and sort keep that shape: a salesperson is shown with the
+ * lead they sit under, a matching lead shows their whole team, and sorting reorders the
+ * salespeople inside each team only.
+ */
+const SORTS = [
+  { key: 'structure', label: 'Structure' },
+  { key: 'name', label: 'Name' },
+  { key: 'territory', label: 'Territory' },
+  { key: 'status', label: 'Needs attention' },
+];
+const rowText = (r) => [r.name, r.ghost, r.note, r.handles, r.zoho, r.hq, r.tlName, r.status && r.status.text]
+  .filter(Boolean).join(' ').toLowerCase();
+const attention = (r) => {
+  if (!r.status) return 5;
+  if (r.status.tone === 'vacant') return 0;
+  if (r.status.tone === 'wait') return 1;
+  if (r.tl === false) return 2;
+  if (r.status.tone === 'off') return 3;
+  return 4;
+};
+const byName = (a, b) => String(a.name || a.ghost || '').localeCompare(String(b.name || b.ghost || ''));
+const COMPARE = {
+  name: byName,
+  territory: (a, b) => String(a.zoho || '').localeCompare(String(b.zoho || '')) || byName(a, b),
+  status: (a, b) => attention(a) - attention(b) || byName(a, b),
+};
+
+function arrangeRows(rows, query, sortKey) {
+  // Blocks: an approver on its own; a head / team lead (and anyone sharing their team) with
+  // the salespeople that follow.
+  const blocks = [];
+  for (const r of rows) {
+    const last = blocks[blocks.length - 1];
+    if (r.kind === 'rep' && last && last.open) last.kids.push(r);
+    else if (r.kind === 'approver') blocks.push({ heads: [r], kids: [], open: false });
+    else if (last && last.open && last.kids.length === 0 && r.kind !== 'rep') last.heads.push(r);
+    else blocks.push({ heads: [r], kids: [], open: r.kind !== 'rep' });
+  }
+  const q = query.trim().toLowerCase();
+  const cmp = COMPARE[sortKey];
+  const out = [];
+  for (const bl of blocks) {
+    let { heads, kids } = bl;
+    if (q) {
+      const headHit = heads.some((h) => rowText(h).includes(q));
+      if (!headHit) {
+        kids = kids.filter((k) => rowText(k).includes(q));
+        if (!kids.length) continue;
+      }
+    }
+    if (cmp) kids = [...kids].sort(cmp);
+    out.push(...heads, ...kids);
+  }
+  return out;
 }
 
 /* ── add / edit dialog ─────────────────────────────────────────────────────── */
@@ -732,6 +791,9 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
   const [showOthers, setShowOthers] = useState(false);
   const [editor, setEditor] = useState(null);
   const [moving, setMoving] = useState(null); // territory id whose Move menu is open
+  // Dec 5, 2026: search and sort for the Sales (CHC) teams.
+  const [teamQuery, setTeamQuery] = useState('');
+  const [teamSort, setTeamSort] = useState('structure');
   // Dec 5, 2026: team lead being removed who still has people: pick where they go first.
   const [removingLead, setRemovingLead] = useState(null); // manager id
   const [assigning, setAssigning] = useState(null); // { territory, channel } awaiting an account
@@ -990,8 +1052,13 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
 
   const subHeadLabel = 'text-[10.5px] font-bold uppercase tracking-wide text-ink-secondary';
 
+  const searching = teamQuery.trim() !== '';
+  const shownRows = (s) => arrangeRows(s.rows, teamQuery, teamSort);
+
   const channelSection = (s, label) => {
-    const isOpen = Boolean(openCh[s.c.id]);
+    const rowsShown = shownRows(s);
+    if (searching && rowsShown.length === 0) return null;
+    const isOpen = searching || Boolean(openCh[s.c.id]);
     return (
       <section key={s.c.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
@@ -1016,7 +1083,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
                 <tr>{HEADERS.map((h, i) => <th key={i} className="text-left px-3.5 py-2 text-[11px] uppercase tracking-wide text-ink-secondary font-semibold">{h}</th>)}</tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {s.rows.map((r) => <Row key={r.key} r={r} onOpen={onOpen} actions={actionsFor(s)} onFixTl={fixTeamLeads} />)}
+                {rowsShown.map((r) => <Row key={r.key} r={r} onOpen={onOpen} actions={actionsFor(s)} onFixTl={fixTeamLeads} />)}
               </tbody>
             </table>
           </div>
@@ -1073,11 +1140,40 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
           {foldCard('mgmt', 'Management (Approval)', 'Approve the orders of the divisions they hold', `${mgmtRows.length} account${mgmtRows.length === 1 ? '' : 's'}`,
             <ManagerAccessTable rows={mgmtRows} onOpen={onOpen} />)}
 
+          {/* Dec 5, 2026: search and sort across every division's teams. */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 min-w-[220px] max-w-md">
+              <Search className="w-4 h-4 text-ink-secondary absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+              <input
+                type="search"
+                value={teamQuery}
+                onChange={(e) => setTeamQuery(e.target.value)}
+                placeholder="Search person, team lead, Zoho territory, area…"
+                aria-label="Search the sales teams"
+                className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-getmeds-blue"
+              />
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5" role="group" aria-label="Sort salespeople by">
+              {SORTS.map((o) => (
+                <button key={o.key} type="button" onClick={() => setTeamSort(o.key)} aria-pressed={teamSort === o.key}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${teamSort === o.key ? 'bg-getmeds-blue text-white' : 'text-ink-secondary hover:text-ink-primary'}`}>
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            {searching && (
+              <span className="text-xs text-ink-secondary">
+                {built.sections.reduce((n, x) => n + shownRows(x).filter((r) => r.kind === 'rep').length, 0)} salespeople match
+              </span>
+            )}
+          </div>
+
           {built.divisions.map((d) => {
             const single = d.subs.length === 1 && !d.subs[0].sub;
             const subCount = d.subs.filter((x) => x.sub).length;
             const key = `div-${d.div}`;
-            const isOpen = Boolean(openDiv[key]);
+            if (searching && !d.subs.some((x) => shownRows(x).length)) return null;
+            const isOpen = searching || Boolean(openDiv[key]);
             return (
               <section key={key} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
                 <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 hover:bg-slate-50">
