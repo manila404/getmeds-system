@@ -127,6 +127,74 @@ const parseMeta = (m) => {
   try { return JSON.parse(m) || {}; } catch { return {}; }
 };
 
+// Dec 5, 2026: "Details updated" as a short list of what really changed.
+// New entries carry metadata.changed_fields; older ones only have the long
+// note ("… — Division: HOS → HOS; Salesperson: …. Pushed to the Zoho Sales
+// Order."), so it is read back from there and the unchanged ones dropped.
+const OLD_LABELS = {
+  delivery_address: 'Delivery address', delivery_notes: 'Delivery notes', doctor_name: 'Doctor',
+  receiver_name: 'Receiver', receiver_contact_no: 'Receiver contact no.', order_source: 'Order source',
+  delivery_method: 'Delivery method', terms: 'Remarks', payment_terms: 'Payment terms',
+  invoicing_from: 'Invoicing from', expected_shipment_date: 'Expected shipment date', gl_number: 'GL number',
+  receiver_type: 'Receiver type', customer_tin: 'Customer TIN', is_doctor: 'Is doctor',
+};
+const NONE = (v) => (v === null || v === undefined || v === '' || v === '(none)' ? null : String(v).trim());
+function detailChanges(e) {
+  if (Array.isArray(e.meta.changed_fields)) return e.meta.changed_fields;
+  const note = String(e.notes || '');
+  const dash = note.indexOf(' — ');
+  if (dash < 0) return [];
+  let body = note.slice(dash + 3);
+  const zohoTail = /\.\s(Pushed to the Zoho Sales Order\.|Could NOT push to Zoho[\s\S]*)$/;
+  body = zohoTail.test(body) ? body.replace(zohoTail, '') : body.replace(/\.$/, '');
+  return body.split(/;\s(?=[A-Za-z_][A-Za-z_\- .]{0,30}:\s)/).map((part) => {
+    const m = part.match(/^([^:]+):\s([\s\S]*?)\s→\s([\s\S]*)$/);
+    if (!m) return null;
+    return { field: OLD_LABELS[m[1].trim()] || m[1].trim(), from: NONE(m[2]), to: NONE(m[3]) };
+  }).filter((c) => c && c.from !== c.to);
+}
+function zohoOutcome(e) {
+  if (e.meta.zoho_pushed === true || /Pushed to the Zoho Sales Order/.test(e.notes || '')) return 'ok';
+  if (e.meta.zoho_error || /Could NOT push to Zoho/.test(e.notes || '')) return 'failed';
+  return null;
+}
+const DetailsChange = ({ e }) => {
+  const [open, setOpen] = useState(false);
+  const changes = detailChanges(e);
+  const zoho = zohoOutcome(e);
+  const shown = open ? changes : changes.slice(0, 3);
+  return (
+    <div className="mx-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs">
+      <p className="flex items-center gap-1.5 flex-wrap">
+        <Pencil className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+        <span className="font-semibold text-ink-primary">Details updated</span>
+        {zoho === 'ok' && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Sent to Zoho</span>}
+        {zoho === 'failed' && <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">Zoho not updated</span>}
+      </p>
+      {changes.length === 0 ? (
+        <p className="mt-1 text-ink-secondary">No values changed.</p>
+      ) : (
+        <ul className="mt-1.5 space-y-1">
+          {shown.map((c, i) => (
+            <li key={i} className="leading-snug">
+              <span className="font-semibold text-ink-primary">{c.field}:</span>{' '}
+              {c.from && <span className="text-ink-secondary line-through decoration-slate-400">{c.from}</span>}
+              {c.from && <span className="text-ink-secondary"> → </span>}
+              <span className="font-medium text-ink-primary break-words">{c.to || '(cleared)'}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {changes.length > 3 && (
+        <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-[11px] font-semibold text-getmeds-blue-dark hover:underline">
+          {open ? 'Show less' : `Show ${changes.length - 3} more`}
+        </button>
+      )}
+      <span className="block mt-1 text-[10px] text-ink-secondary">{e.actor_name || 'System'} · {formatPHT(e.created_at, 'timeline')}</span>
+    </div>
+  );
+};
+
 const RoleTag = ({ role }) => (role ? (
   <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
     {roleLabel(role)}
@@ -320,6 +388,7 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
           <p className="text-xs text-ink-secondary text-center py-6">No conversation yet. Holds, replies and Dispatch updates on this order show here.</p>
         )}
         {entries.map((e) => {
+          if (e.event_type === 'ORDER_DETAILS_EDITED') return <DetailsChange key={e.id} e={e} />;
           if (e.kind === 'dispatch' || e.kind === 'file' || e.kind === 'resolved' || e.kind === 'update') {
             const Icon = e.kind === 'dispatch' ? Truck : e.kind === 'file' ? FileText : e.kind === 'update' ? Pencil : CheckCircle2;
             const tone = e.kind === 'resolved' ? 'text-emerald-700' : 'text-ink-secondary';

@@ -4838,6 +4838,25 @@ exports.updateDetails = async (req, res, next) => {
 
     const updates = {};
     const changedSummary = [];
+    // Dec 5, 2026: the edit form sends every field, changed or not, so the
+    // trail used to list all of them ("Division: HOS → HOS; …"). Only real
+    // changes are recorded now, with readable names, and as a list in the
+    // metadata (changed_fields) for the Conversation panel.
+    const changedFields = [];
+    const FIELD_LABELS = {
+      delivery_address: 'Delivery address', delivery_notes: 'Delivery notes', doctor_name: 'Doctor',
+      receiver_name: 'Receiver', receiver_contact_no: 'Receiver contact no.', order_source: 'Order source',
+      delivery_method: 'Delivery method', terms: 'Remarks', payment_terms: 'Payment terms',
+      invoicing_from: 'Invoicing from', expected_shipment_date: 'Expected shipment date', gl_number: 'GL number',
+      receiver_type: 'Receiver type', customer_tin: 'Customer TIN', is_doctor: 'Is doctor'
+    };
+    const noteChange = (label, from, to) => {
+      const a = (from === null || from === undefined || String(from).trim() === '') ? null : String(from).trim();
+      const b = (to === null || to === undefined || String(to).trim() === '') ? null : String(to).trim();
+      if (a === b) return;
+      changedFields.push({ field: label, from: a, to: b });
+      changedSummary.push(`${label}: ${a || '(none)'} → ${b || '(none)'}`);
+    };
 
     if (Object.prototype.hasOwnProperty.call(body, 'delivery_address') && !clean(body.delivery_address)) {
       return res.status(400).json({ success: false, error: { code: 'VALIDATION_ERROR', message: 'delivery_address cannot be blank' } });
@@ -4890,7 +4909,7 @@ exports.updateDetails = async (req, res, next) => {
         }
         updates.division = cleanDivision;
         effectiveDivisionForSubDivision = cleanDivision;
-        changedSummary.push(`Division: ${order.division || '(none)'} → ${cleanDivision}`);
+        noteChange('Division', order.division, cleanDivision);
       }
     }
 
@@ -4909,7 +4928,7 @@ exports.updateDetails = async (req, res, next) => {
         }
         const resolvedSalesperson = (verification.checked && verification.matchedName) ? verification.matchedName : cleanSalesperson;
         updates.salesperson = resolvedSalesperson;
-        changedSummary.push(`Salesperson: ${order.salesperson || '(none)'} → ${resolvedSalesperson}`);
+        noteChange('Salesperson', order.salesperson, resolvedSalesperson);
       }
     }
 
@@ -4920,7 +4939,7 @@ exports.updateDetails = async (req, res, next) => {
       const cleanSub = clean(body.sub_division);
       if (cleanSub !== null) {
         updates.sub_division = cleanSub;
-        changedSummary.push(`Sub-division: ${order.sub_division || '(none)'} → ${cleanSub}`);
+        noteChange('Sub-division', order.sub_division, cleanSub);
       }
     }
 
@@ -4931,7 +4950,7 @@ exports.updateDetails = async (req, res, next) => {
       const cleanHq = clean(body.headquarter);
       if ((order.headquarter || null) !== cleanHq) {
         updates.headquarter = cleanHq;
-        changedSummary.push(`Headquarter: ${order.headquarter || '(none)'} → ${cleanHq || '(none)'}`);
+        noteChange('Headquarter', order.headquarter, cleanHq);
       }
     }
 
@@ -4947,12 +4966,12 @@ exports.updateDetails = async (req, res, next) => {
       if (!Object.prototype.hasOwnProperty.call(body, field)) continue;
       const value = clean(body[field]);
       updates[column] = value;
-      changedSummary.push(`${field}: ${order[column] || '(none)'} → ${value || '(none)'}`);
+      noteChange(FIELD_LABELS[field] || field, order[column], value);
     }
     if (Object.prototype.hasOwnProperty.call(body, 'invoicing_from')) {
       const value = clean(body.invoicing_from);
       updates.invoicing_from = value;
-      changedSummary.push(`invoicing_from: ${order.invoicing_from || '(none)'} → ${value || '(none)'}`);
+      noteChange('Invoicing from', order.invoicing_from, value);
     }
 
     // Sep 9, 2026: is_doctor, on its own because it is an integer. The loop
@@ -4966,7 +4985,7 @@ exports.updateDetails = async (req, res, next) => {
       else if (raw === false || raw === 0 || raw === 'false' || raw === '0') value = 0;
       updates.intake_is_doctor = value;
       const label = (v) => (v === 1 ? 'Yes' : v === 0 ? 'No' : '(none)');
-      changedSummary.push(`is_doctor: ${label(order.intake_is_doctor)} → ${label(value)}`);
+      noteChange('Is doctor', label(order.intake_is_doctor), label(value));
     }
 
     if (!Object.keys(updates).length) {
@@ -5010,10 +5029,10 @@ exports.updateDetails = async (req, res, next) => {
       actorName: effectiveActor.name,
       notes: wasAlreadySynced
         ? `Order details changed by ${effectiveActor.name} after this order was already synced to Zoho ` +
-          `(${order.zoho_so_number || order.zoho_so_id}) — ${changedSummary.join('; ')}. ` +
+          `(${order.zoho_so_number || order.zoho_so_id}) — ${changedSummary.length ? changedSummary.join('; ') : 'no field values changed'}. ` +
           (zohoPushed ? 'Pushed to the Zoho Sales Order.' : `Could NOT push to Zoho — ${zohoError}`)
-        : `Order details changed before this order was sent to Zoho — ${changedSummary.join('; ')}.`,
-      metadata: { changes: updates, zoho_pushed: zohoPushed, zoho_error: zohoError }
+        : `Order details changed before this order was sent to Zoho — ${changedSummary.length ? changedSummary.join('; ') : 'no field values changed'}.`,
+      metadata: { changes: updates, changed_fields: changedFields, zoho_pushed: zohoPushed, zoho_error: zohoError }
     });
 
     const updatedOrder = await db.prepare('SELECT * FROM orders WHERE id = ?').get(order.id);
