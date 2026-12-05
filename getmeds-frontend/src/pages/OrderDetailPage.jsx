@@ -1191,23 +1191,32 @@ const OrderDetailPage = () => {
                 </>
               ) : (
                 <>
+                  {/* Dec 5, 2026: an order not in Zoho yet is confirmed by Management, before any Sales Order is made. */}
                   <p className="font-semibold">
-                    ⏳ Cancellation requested — waiting for Dispatch confirmation
+                    ⏳ Cancellation requested{order.cancel_request.by ? ` by ${order.cancel_request.by}` : ''} — waiting for {order.zoho_so_id ? 'Dispatch' : 'Management'} confirmation
                   </p>
                   <p className="mt-0.5 text-xs">
-                    Reason: <strong>{order.cancel_request.reason || '—'}</strong>. Dispatch is alerted on the Dispatch Board to confirm.
+                    Reason: <strong>{order.cancel_request.reason || '—'}</strong>.{' '}
+                    {isManagementUser
+                      ? (order.zoho_so_id
+                        ? 'Dispatch is alerted on the Dispatch Board. You can also confirm it here.'
+                        : 'No Zoho Sales Order has been made. Confirm to cancel it, or keep the order to approve it.')
+                      : (order.zoho_so_id ? 'Dispatch is alerted on the Dispatch Board to confirm.' : 'Management is alerted to confirm.')}
                   </p>
                 </>
               )}
             </div>
             {canActOnOrder && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {order.cancel_request.side === 'dispatch' ? (
+                {(order.cancel_request.side === 'dispatch' || isManagementUser) ? (
                   <>
                     <button
                       type="button"
                       disabled={confirmCancelMutation.isPending || declineCancelMutation.isPending}
-                      onClick={() => confirmCancelMutation.mutate()}
+                      onClick={() => {
+                        if (order.cancel_request.side === 'medrep' && !window.confirm(`Cancel ${order.getmeds_order_id}? Reason: ${order.cancel_request.reason || '—'}`)) return;
+                        confirmCancelMutation.mutate();
+                      }}
                       className="px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50"
                     >
                       {confirmCancelMutation.isPending ? 'Cancelling…' : 'Confirm Cancel'}
@@ -1919,10 +1928,17 @@ const OrderDetailPage = () => {
                 {' '}— check it was fixed.
               </p>
             )}
+            {order.cancel_request && (
+              <p className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                <span className="font-semibold">Cancellation requested.</span> Approve is off until the cancellation is confirmed or the order is kept (see the yellow box above).
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <button
                 onClick={() => setApproveOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-pharmacy-green text-white rounded hover:opacity-90 disabled:opacity-50"
+                disabled={Boolean(order.cancel_request)}
+                title={order.cancel_request ? 'Cancellation was requested — confirm it or keep the order first' : undefined}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-pharmacy-green text-white rounded hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <ShieldCheck className="w-3.5 h-3.5" /> Approve — check stock &amp; sync to Zoho
               </button>

@@ -3940,6 +3940,20 @@ exports.approve = async (req, res, next) => {
       });
     }
 
+    // Dec 5, 2026: a cancellation is waiting on this order — approving would
+    // create the Zoho Sales Order for an order about to be cancelled. Confirm
+    // the cancellation, or keep the order, first.
+    const pendingCancel = await cancelRequestService.latestCancelRequest(order);
+    if (pendingCancel) {
+      return res.status(409).json({
+        success: false,
+        error: {
+          code: 'CANCEL_REQUEST_PENDING',
+          message: `Cancellation was requested on this order (${pendingCancel.reason || 'no reason given'}). Confirm the cancellation or keep the order before approving.`
+        }
+      });
+    }
+
     const items = await db.prepare(`
       SELECT oi.*, p.name as name, p.sku, p.zoho_item_id, p.unit FROM order_items oi
       LEFT JOIN products p ON oi.product_id = p.id WHERE oi.order_id = ?
@@ -4582,12 +4596,19 @@ exports.requestCancel = async (req, res, next) => {
       metadata: { reason, needs_refund: needsRefund, initiated_by: 'medrep' }
     });
 
-    const dispatchIds = (await getUserIdsByRole('dispatch', 'admin')).filter((id) => Number(id) !== Number(actor.id));
-    if (dispatchIds.length) {
+    // Dec 5, 2026: an order with no Zoho Sales Order yet (e.g. still waiting
+    // for Management approval) has nothing for Dispatch to stop — Management
+    // confirms it, from the order page, before any Sales Order is made.
+    const toManagement = !order.zoho_so_id;
+    const confirmerIds = (await getUserIdsByRole(...(toManagement ? ['management', 'admin'] : ['dispatch', 'admin'])))
+      .filter((id) => Number(id) !== Number(actor.id));
+    if (confirmerIds.length) {
       await notify({
         orderId: order.id,
-        recipientIds: dispatchIds,
-        message: `CANCEL REQUEST from ${actor.name} on ${order.getmeds_order_id}: ${reason}. Please confirm on the Dispatch Board.`,
+        recipientIds: confirmerIds,
+        message: toManagement
+          ? `CANCEL REQUEST from ${actor.name} on ${order.getmeds_order_id}: ${reason}. Not in Zoho yet — please confirm on the order.`
+          : `CANCEL REQUEST from ${actor.name} on ${order.getmeds_order_id}: ${reason}. Please confirm on the Dispatch Board.`,
         eventType: 'MEDREP_CANCEL_REQUESTED',
         orderData: order
       });
@@ -4599,7 +4620,7 @@ exports.requestCancel = async (req, res, next) => {
       data: {
         id: order.id,
         cancel_request,
-        message: `Cancellation request sent to Dispatch for ${order.getmeds_order_id}.`
+        message: `Cancellation request sent to ${toManagement ? 'Management' : 'Dispatch'} for ${order.getmeds_order_id}.`
       }
     });
   } catch (err) { next(err); }
@@ -4635,11 +4656,16 @@ exports.confirmCancel = async (req, res, next) => {
 
     await cancelRequestService.executeCancelOrder({ order, actor, reason, needsRefund });
 
-    const dispatchIds = (await getUserIdsByRole('dispatch')).filter((id) => Number(id) !== Number(actor.id));
-    if (dispatchIds.length) {
+    // Dec 5, 2026: Dispatch only when the order reached them (it has a Sales
+    // Order); the MedRep who asked, when someone else confirmed it.
+    const tellIds = new Set(order.zoho_so_id ? await getUserIdsByRole('dispatch') : []);
+    if (existing?.side === 'medrep') { tellIds.add(order.medrep_id); tellIds.add(existing.by_id); }
+    [actor.id, null, undefined].forEach((x) => tellIds.delete(x));
+    const tellList = [...tellIds].filter((x) => Number(x) !== Number(actor.id));
+    if (tellList.length) {
       await notify({
         orderId: order.id,
-        recipientIds: dispatchIds,
+        recipientIds: tellList,
         message: `${actor.name} confirmed cancellation of ${order.getmeds_order_id}: ${reason}.`,
         eventType: 'ORDER_CANCELLED',
         orderData: order
@@ -4678,7 +4704,11 @@ exports.declineCancel = async (req, res, next) => {
     const note = String(req.body?.reason || '').trim();
     const role = String(req.user?.role || '').toLowerCase();
     const actor = await resolveActor(req.user, ['medrep', 'team_lead'].includes(role) ? 'medrep' : 'management');
-    const isWithdraw = existing.side === 'medrep';
+    // Dec 5, 2026: Management answering a MedRep's request keeps the order —
+    // it is not the MedRep withdrawing it.
+    const byManagement = ['management', 'admin'].includes(role);
+    const isWithdraw = existing.side === 'medrep' && !byManagement;
+    const managementKept = existing.side === 'medrep' && byManagement;
 
     await logEvent({
       orderId: order.id,
@@ -4688,14 +4718,30 @@ exports.declineCancel = async (req, res, next) => {
       actorId: actor.id,
       actorName: actor.name,
       actorRole: actor.role,
-      notes: isWithdraw
-        ? `MedRep (${actor.name}) withdrew cancellation request.${note ? ` ${note}` : ''}`
-        : `MedRep (${actor.name}) kept order active (declined Dispatch cancel request).${note ? ` ${note}` : ''}`,
+      notes: managementKept
+        ? `Management (${actor.name}) kept the order active (declined the cancellation request).${note ? ` ${note}` : ''}`
+        : isWithdraw
+          ? `MedRep (${actor.name}) withdrew cancellation request.${note ? ` ${note}` : ''}`
+          : `MedRep (${actor.name}) kept order active (declined Dispatch cancel request).${note ? ` ${note}` : ''}`,
       metadata: { declined_side: existing.side, reason: note || null }
     });
 
-    const dispatchIds = (await getUserIdsByRole('dispatch')).filter((id) => Number(id) !== Number(actor.id));
-    if (dispatchIds.length) {
+    if (managementKept) {
+      const ids = [...new Set([order.medrep_id, existing.by_id])].filter((x) => x && Number(x) !== Number(actor.id));
+      if (ids.length) {
+        await notify({
+          orderId: order.id,
+          recipientIds: ids,
+          message: `Order ${order.getmeds_order_id}: ${actor.name} (Management) kept the order active — it was not cancelled.${note ? ` (${note})` : ''}`,
+          eventType: 'CANCEL_REQUEST_DECLINED',
+          orderData: order
+        });
+      }
+    }
+    const dispatchIds = order.zoho_so_id || !managementKept
+      ? (await getUserIdsByRole('dispatch')).filter((id) => Number(id) !== Number(actor.id))
+      : [];
+    if (dispatchIds.length && !managementKept) {
       await notify({
         orderId: order.id,
         recipientIds: dispatchIds,
@@ -4712,7 +4758,7 @@ exports.declineCancel = async (req, res, next) => {
       data: {
         id: order.id,
         cancel_request: null,
-        message: isWithdraw ? 'Cancel request withdrawn.' : 'Kept order active and notified Dispatch.'
+        message: managementKept ? 'Order kept active — the MedRep was told.' : isWithdraw ? 'Cancel request withdrawn.' : 'Kept order active and notified Dispatch.'
       }
     });
   } catch (err) { next(err); }
