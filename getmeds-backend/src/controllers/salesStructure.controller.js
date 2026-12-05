@@ -81,7 +81,7 @@ exports.createChannel =wrap(async (req, res) => send(res, await svc.saveChannel(
 exports.updateChannel = wrap(async (req, res) => send(res, await svc.saveChannel(idOf(req), req.body || {}, req.user.id)));
 exports.createManager = wrap(async (req, res) => send(res, await svc.saveManager(null, req.body || {}, req.user.id)));
 exports.updateManager = wrap(async (req, res) => send(res, await svc.saveManager(idOf(req), req.body || {}, req.user.id)));
-exports.removeManager = wrap(async (req, res) => send(res, await svc.deleteManager(idOf(req))));
+exports.removeManager = wrap(async (req, res) => send(res, await svc.deleteManager(idOf(req), { moveTo: (req.body || {}).move_to ?? req.query.move_to })));
 exports.createApprover = wrap(async (req, res) => send(res, await svc.addApprover(req.body || {}, req.user.id)));
 exports.removeApprover = wrap(async (req, res) => send(res, await svc.deleteApprover(idOf(req))));
 exports.createTerritory =wrap(async (req, res) => send(res, await svc.saveTerritory(null, req.body || {}, req.user.id)));

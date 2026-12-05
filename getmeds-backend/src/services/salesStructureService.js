@@ -512,13 +512,29 @@ async function deleteApprover(id) {
   return { id };
 }
 
-async function deleteManager(id) {
-  const cur = await db.prepare('SELECT id FROM sales_managers WHERE id = ?').get(id);
+/**
+ * Removes a team lead. Their people (territories) have to go somewhere first: Dec 5, 2026,
+ * `moveTo` (another team lead's id) moves them all there in the same step, so Admin is not left
+ * with a bare "move them first" and no way to do it from here.
+ */
+async function deleteManager(id, { moveTo } = {}) {
+  const cur = await db.prepare('SELECT id, name FROM sales_managers WHERE id = ?').get(id);
   if (!cur) return bad('Manager not found.', 'NOT_FOUND', 404);
-  const n = await db.prepare('SELECT COUNT(*) AS n FROM sales_territories WHERE manager_id = ?').get(id);
-  if (Number(n.n) > 0) return bad('Move or delete this manager\'s territories first.', 'HAS_TERRITORIES', 409);
+  const n = Number((await db.prepare('SELECT COUNT(*) AS n FROM sales_territories WHERE manager_id = ?').get(id)).n);
+  let moved = 0;
+  if (n > 0) {
+    const target = moveTo === undefined || moveTo === null || moveTo === '' ? null : parseInt(moveTo, 10);
+    if (target === null) {
+      return bad(`${cur.name} still has ${n} ${n === 1 ? 'person' : 'people'} under them. Choose a team lead to move them to.`, 'HAS_TERRITORIES', 409);
+    }
+    if (!Number.isInteger(target) || target === id || !(await db.prepare('SELECT id FROM sales_managers WHERE id = ?').get(target))) {
+      return bad('Pick another existing team lead to move them to.');
+    }
+    await db.prepare('UPDATE sales_territories SET manager_id = ? WHERE manager_id = ?').run(target, id);
+    moved = n;
+  }
   await db.prepare('DELETE FROM sales_managers WHERE id = ?').run(id);
-  return { id };
+  return { id, moved };
 }
 
 async function saveTerritory(id, body, actorId) {

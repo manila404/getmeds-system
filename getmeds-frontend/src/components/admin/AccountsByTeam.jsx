@@ -191,7 +191,7 @@ const TITLES = {
 const HELP = {
   head: 'Who this channel reports to. Pick their account if they have one, or just type the name.',
   'manager-add': 'A team lead under the head. Add the salespeople to them afterwards with "Move" on each row.',
-  'manager-edit': 'Change the name, the linked account, or what this team lead is limited to.',
+  'manager-edit': 'Change the name, the linked account, or what this team lead is limited to. To hand this team to someone else, pick their account here: everyone below stays in the team.',
   'approver-add': 'The manager is the approver: they approve this channel\'s orders. This records who, and does not change Management approval settings.',
 };
 
@@ -720,6 +720,8 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
   const [showOthers, setShowOthers] = useState(false);
   const [editor, setEditor] = useState(null);
   const [moving, setMoving] = useState(null); // territory id whose Move menu is open
+  // Dec 5, 2026: team lead being removed who still has people: pick where they go first.
+  const [removingLead, setRemovingLead] = useState(null); // manager id
   const [assigning, setAssigning] = useState(null); // { territory, channel } awaiting an account
   const [addingPerson, setAddingPerson] = useState(null); // { manager, channel } for new territory
   // Nov 16, 2026: divisions inside Sales (CHC), the "add sub-division / department" dialog, and
@@ -799,13 +801,47 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
       return <button type="button" className="text-[12px] font-semibold text-red-700 hover:text-red-800" onClick={() => run(() => client.delete(`/api/admin/team-structure/approvers/${a.approver.id}`), 'Manager removed.')}>Remove</button>;
     }
     if (a.type === 'lead') {
+      const people = (a.manager.territories || []).length;
+      if (removingLead === a.manager.id) {
+        // Same choices as Move on a person: any team lead (or head) in this Division.
+        const div = built.divisions.find((d) => d.subs.some((x) => x.c.id === s.c.id));
+        const targets = (div ? div.subs : [{ c: s.c, label: '' }]).flatMap((x) => x.c.managers
+          .filter((m) => m.id !== a.manager.id)
+          .map((m) => ({ ...m, where: x.c.id === s.c.id ? '' : x.label })));
+        return (
+          <span className="inline-flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
+            <span className="text-[12px] text-ink-secondary">Move {people} {people === 1 ? 'person' : 'people'} to</span>
+            <select
+              autoFocus
+              aria-label={`Move ${a.manager.name}'s people to`}
+              defaultValue=""
+              onChange={(e) => {
+                const id = Number(e.target.value);
+                if (!id) return;
+                const to = targets.find((m) => m.id === id);
+                setRemovingLead(null);
+                run(
+                  () => client.delete(`/api/admin/team-structure/managers/${a.manager.id}`, { data: { move_to: id } }),
+                  `${a.manager.name} removed. ${people} moved to ${to ? to.name : 'the new team lead'}.`
+                );
+              }}
+              className="text-[12px] border border-slate-300 rounded px-1.5 py-1 bg-white"
+            >
+              <option value="">Choose a team lead…</option>
+              {targets.map((m) => <option key={m.id} value={m.id}>{m.name}{m.acts_as_head ? ' (head)' : ''}{m.where ? ` · ${m.where}` : ''}</option>)}
+            </select>
+            <button type="button" className="text-[12px] font-semibold text-ink-secondary hover:text-ink-primary" onClick={() => setRemovingLead(null)}>Cancel</button>
+          </span>
+        );
+      }
       return (
         <span className="inline-flex gap-3">
           <button type="button" className={`${linkBtn} inline-flex items-center gap-0.5`} onClick={() => setAddingPerson({ manager: a.manager, channel: s.c })}>
             <Plus className="w-3 h-3" />Person
           </button>
           <button type="button" className={linkBtn} onClick={() => setEditor({ mode: 'manager-edit', channel: s.c, manager: a.manager })}>Edit</button>
-          <button type="button" className="text-[12px] font-semibold text-red-700 hover:text-red-800" onClick={() => run(() => client.delete(`/api/admin/team-structure/managers/${a.manager.id}`), 'Team lead removed.')}>Remove</button>
+          <button type="button" className="text-[12px] font-semibold text-red-700 hover:text-red-800" title={people ? 'Choose who takes over their people, then remove' : 'Remove this team lead'}
+            onClick={() => (people ? setRemovingLead(a.manager.id) : run(() => client.delete(`/api/admin/team-structure/managers/${a.manager.id}`), 'Team lead removed.'))}>Remove</button>
         </span>
       );
     }
