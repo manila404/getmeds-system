@@ -24,6 +24,28 @@ const Stat = ({ label, value, sub, cls = 'text-ink-primary' }) => (
   </div>
 );
 
+/**
+ * Dec 5, 2026: the planning target, fund requested × 10, and that per target attendee (doctor).
+ * Worked out by the server (romi.target). Also used on the MKTG form with figures typed so far.
+ */
+export const TargetRow = ({ t }) => {
+  if (!t) return null;
+  return (
+    <div className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]">
+      <div className="rounded-lg border border-getmeds-blue/30 bg-getmeds-blue/5 px-3 py-2.5 min-w-0">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-getmeds-blue-dark leading-tight">Expected return (ROI)</p>
+        <p className="mt-1 text-base font-semibold tabular-nums leading-tight break-words text-ink-primary">{money(t.expected_return)}</p>
+        <p className="text-[11px] text-ink-secondary">Fund requested × {t.multiplier}</p>
+      </div>
+      <div className="rounded-lg border border-getmeds-blue/30 bg-getmeds-blue/5 px-3 py-2.5 min-w-0">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-getmeds-blue-dark leading-tight">Expected per doctor</p>
+        <p className="mt-1 text-base font-semibold tabular-nums leading-tight break-words text-ink-primary">{t.per_attendee == null ? '–' : money(t.per_attendee)}</p>
+        <p className="text-[11px] text-ink-secondary">{t.attendees ? `Expected return ÷ ${t.attendees} target attendee${t.attendees === 1 ? '' : 's'}` : 'Enter the target number of attendees'}</p>
+      </div>
+    </div>
+  );
+};
+
 const RomiPanel = ({ r, compact = false }) => {
   if (!r) return null;
   const isActual = r.kind === 'actual';
@@ -41,6 +63,7 @@ const RomiPanel = ({ r, compact = false }) => {
 
   return (
     <div className="space-y-3">
+      {!isActual && <TargetRow t={r.target} />}
       {/* As many boxes per row as fit at a readable width, wherever the panel sits. */}
       <div className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))]">
         <Stat label={investLabel} value={money(invest)} />

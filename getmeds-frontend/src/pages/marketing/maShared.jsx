@@ -161,6 +161,8 @@ export function printMaForm({ ma, steps, romi }) {
     <table><tr><th>No.</th><th>Item description</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th></tr>${parts || '<tr><td colspan="5">—</td></tr>'}
     <tr><td colspan="4" class="r"><b>Total fund requested</b></td><td class="r"><b>${peso(ma.total_requested)}</b></td></tr></table>
     <h2>RETURN ON INVESTMENT</h2>
+    ${pr && pr.target ? `<table><tr><td class="k">Expected return (fund requested × ${esc(pr.target.multiplier)})</td><td class="r"><b>${peso(pr.target.expected_return)}</b></td></tr>
+    <tr><td class="k">Expected per doctor${pr.target.attendees ? ` (÷ ${esc(pr.target.attendees)} target attendees)` : ''}</td><td class="r"><b>${pr.target.per_attendee == null ? '—' : peso(pr.target.per_attendee)}</b></td></tr></table>` : ''}
     <table><tr><th>Product</th><th class="r">Selling price</th><th class="r">Discount</th><th class="r">Expected qty</th></tr>${roi || '<tr><td colspan="4">—</td></tr>'}
     ${pr ? `<tr><td colspan="3" class="r">Expected net revenue (VAT out)</td><td class="r">${pr.total_revenue == null ? 'N/A' : peso(pr.total_revenue)}</td></tr>
     <tr><td colspan="3" class="r">Projected ROAS (revenue ÷ investment)</td><td class="r">${pr.roas == null ? 'N/A' : `${num2(pr.roas)}×`}</td></tr>

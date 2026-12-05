@@ -111,3 +111,19 @@ describe('ROMI arithmetic', () => {
     expect(romi.forViewer(r, 'full').lines[0].unit_cost).toBe('500.00');
   });
 });
+
+// Dec 5, 2026: the planning target: fund requested × 10, and that per target attendee (doctor).
+describe('ROI target (fund × 10, per attendee)', () => {
+  const { target } = require('../src/services/romi');
+  test('MKTG-0002: ₱10,000 for 25 doctors → ₱100,000, ₱4,000 each', () => {
+    expect(target({ fund: '10000.00', attendees: 25 })).toEqual({ multiplier: '10', expected_return: '100000.00', attendees: 25, per_attendee: '4000.00' });
+  });
+  test('rounds each share to the centavo', () => {
+    expect(target({ fund: '5444', attendees: 3 }).per_attendee).toBe('18146.67');
+  });
+  test('no attendees: the total still shows, the share does not', () => {
+    const t = target({ fund: 2500, attendees: 0 });
+    expect(t.expected_return).toBe('25000.00');
+    expect(t.per_attendee).toBeNull();
+  });
+});

@@ -235,4 +235,23 @@ function forViewer(r, level) {
   return { ...basic, romi_pct: null, missing: r.missing.map((m) => m.replace('unit cost', 'product cost')) };
 }
 
-module.exports = { projected, actual, forViewer, _dec: dec, _fmt: fmt };
+/**
+ * Dec 5, 2026: the expected return the business plans an activity on: the fund requested × 10
+ * (constants ROI_TARGET_MULTIPLIER), and that spread over the target attendees (the doctors the
+ * activity is for), so each one has an expected figure. Independent of the product ROMI above.
+ *   { multiplier, expected_return, attendees, per_attendee }  money as 2-place strings
+ */
+function target({ fund, attendees, multiplier = 10 }) {
+  const f = dec(fund);
+  const m = dec(multiplier);
+  const expected = f === null || m === null ? null : roundDiv(f * m, SCALE);
+  const n = Number.isInteger(Number(attendees)) && Number(attendees) > 0 ? BigInt(Number(attendees)) : null;
+  return {
+    multiplier: String(multiplier),
+    expected_return: fmt(expected),
+    attendees: n === null ? null : Number(n),
+    per_attendee: expected === null || n === null ? null : fmt(roundDiv(expected, n))
+  };
+}
+
+module.exports = { projected, actual, forViewer, target, _dec: dec, _fmt: fmt };

@@ -634,6 +634,8 @@ async function romiFor(ma, liq, level) {
     actual.recorded_at = recorded ? recorded.recorded_at : null;
     actual.note = recorded ? recorded.note : null;
   }
+  // Dec 5, 2026: the planning target (fund × 10, and per target attendee), seen by everyone.
+  projected.target = romi.target({ fund: ma.total_requested, attendees: ma.target_attendees, multiplier: C.ROI_TARGET_MULTIPLIER });
   return {
     projected: romi.forViewer(projected, level),
     actual: actual && level !== 'basic' ? romi.forViewer(actual, level) : null,
@@ -661,7 +663,9 @@ async function romiPreview(user, body) {
     discount_pct: r && r.discount_pct
   })).filter((r) => r.product || r.price || r.qty));
   const level = C.COST_ROLES.includes(role(user)) ? 'full' : 'basic';
-  return romi.forViewer(romi.projected({ items, fund, returnsPct: b.roi_returns_pct || 0 }), level);
+  const out = romi.projected({ items, fund, returnsPct: b.roi_returns_pct || 0 });
+  out.target = romi.target({ fund, attendees: b.target_attendees, multiplier: C.ROI_TARGET_MULTIPLIER });
+  return romi.forViewer(out, level);
 }
 
 const pct100 = (v, label) => {

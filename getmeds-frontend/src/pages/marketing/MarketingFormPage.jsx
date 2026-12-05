@@ -10,7 +10,7 @@ import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
 import client from '../../api/client';
 import { peso, errText, checkFiles, uploadMaFile } from './maShared';
-import RomiPanel from './RomiPanel';
+import RomiPanel, { TargetRow } from './RomiPanel';
 
 /**
  * New Marketing Activity (Dec 3, 2026): the MKTG request form. Same questions as the old Google Form
@@ -171,6 +171,15 @@ const MarketingFormPage = () => {
     });
 
   const total = Number(f.total_requested) || 0;
+  // Dec 5, 2026: the planning target as typed: fund × 10, and per target attendee (same rule as
+  // the server's romi.target, which the saved MKTG shows).
+  const attendeesN = Number.isInteger(Number(f.target_attendees)) && Number(f.target_attendees) > 0 ? Number(f.target_attendees) : null;
+  const target = {
+    multiplier: '10',
+    expected_return: (Math.round(total * 10 * 100) / 100).toFixed(2),
+    attendees: attendeesN,
+    per_attendee: attendeesN ? (Math.round((total * 10 / attendeesN) * 100) / 100).toFixed(2) : null
+  };
 
   // Dec 4, 2026: live ROMI preview, worked out by the server (one calculation for every screen).
   const previewKey = JSON.stringify([roiPayload(roi), returnsPct, f.total_requested]);
@@ -384,10 +393,11 @@ const MarketingFormPage = () => {
           </Field>
           <p className="sm:col-span-2 text-[11px] text-ink-secondary">Selling prices are as billed (VAT included). The ROMI below takes VAT, discounts and returns out, and uses product costs only Finance can see.</p>
         </div>
+        <div className="mt-3"><TargetRow t={target} /></div>
         {preview && (preview.lines?.length > 0) && (
           <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-secondary">Projected return (updates as you type)</p>
-            <RomiPanel r={preview} compact />
+            <RomiPanel r={{ ...preview, target: undefined }} compact />
           </div>
         )}
         <Field title="Expected return on investment remarks" required className="mt-3" hint="Important points to consider, such as the target month by which the ROI will be delivered.">
