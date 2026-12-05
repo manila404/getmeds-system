@@ -82,6 +82,7 @@ const ACTION_TEXT = {
   rejected: ['Rejected', 'text-red-700'],
   withdrawn: ['Withdrawn', 'text-slate-600'],
   link_resent: ['Approval email sent again', 'text-slate-600'],
+  rerouted: ['Approvers updated (team structure changed)', 'text-sky-700'],
   advance_posted: ['Advance released and posted to Zoho', 'text-emerald-700'],
   liquidation_filed: ['Liquidation filed', 'text-ink-primary'],
   liquidation_returned: ['Liquidation returned by Finance', 'text-amber-700'],

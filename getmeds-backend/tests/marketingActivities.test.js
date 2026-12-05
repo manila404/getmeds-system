@@ -908,4 +908,51 @@ describe('Marketing Activities', () => {
     expect(() => assertZohoCallAllowed('PUT', '/journals/123')).toThrow();
     expect(() => assertZohoCallAllowed('DELETE', '/journals/123')).toThrow();
   });
+
+  // Dec 5, 2026: an MA still waiting for approval follows a change in the team structure.
+  it("re-routes an open MA when the requester's Team Lead changes; approved steps stay", async () => {
+    const res = await file();
+    expect(res.status).toBe(200);
+    const id = res.body.data.ma.id;
+    const oldToken = tokenFor('tl.ma@getmeds.ph');
+    const tl2 = (await db.prepare(
+      "INSERT INTO users (name, email, password_hash, role, approval_status) VALUES ('Claire Gallana', 'tl2.ma@getmeds.ph', 'x', 'team_lead', 'approved')"
+    ).run()).lastInsertRowid;
+    try {
+      // Nothing changed yet: nothing to do.
+      expect((await svc.rerouteOpen()).changed.find((c) => c.id === id)).toBeUndefined();
+
+      await db.prepare('UPDATE users SET team_lead_id = ? WHERE id = ?').run(tl2, medrepId);
+      mails = [];
+      const out = await svc.rerouteOpen();
+      const mine = out.changed.find((c) => c.id === id);
+      expect(mine).toBeTruthy();
+      expect(mine.was).toMatch(/Julius Abucay/);
+      expect(mine.now).toMatch(/Claire Gallana/);
+
+      const steps = await db.prepare('SELECT label, approver_email, status FROM ma_approval_steps WHERE ma_id = ? ORDER BY step_order').all(id);
+      expect(steps[0]).toMatchObject({ approver_email: 'tl2.ma@getmeds.ph', status: 'pending' });
+      expect(steps.map((x) => x.approver_email)).not.toContain('tl.ma@getmeds.ph');
+      // The old link no longer decides; the new Team Lead got their own.
+      expect((await approve(oldToken)).status).not.toBe(200);
+      // The email goes out just after the change commits.
+      for (let i = 0; i < 50 && !mails.some((m) => m.to === 'tl2.ma@getmeds.ph'); i += 1) await new Promise((r) => setTimeout(r, 20));
+      expect((await approve(tokenFor('tl2.ma@getmeds.ph'))).status).toBe(200);
+      const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'rerouted'").get(id);
+      expect(ev.note).toMatch(/Was: .*Julius Abucay.*Now: .*Claire Gallana/);
+
+      // Team Lead approved; a later change of Team Lead does not undo that or ask again.
+      await db.prepare('UPDATE users SET team_lead_id = ? WHERE id = ?').run(tlId, medrepId);
+      await svc.rerouteOpen();
+      const after = await db.prepare('SELECT label, approver_email, status FROM ma_approval_steps WHERE ma_id = ? ORDER BY step_order').all(id);
+      expect(after.filter((x) => x.status === 'approved').map((x) => x.approver_email)).toEqual(['tl2.ma@getmeds.ph']);
+      expect(after.map((x) => x.approver_email)).not.toContain('tl.ma@getmeds.ph');
+      expect(after.find((x) => x.status === 'pending').approver_email).toBe('vanessa@example.com');
+    } finally {
+      await db.prepare('UPDATE users SET team_lead_id = ? WHERE id = ?').run(tlId, medrepId);
+      await db.prepare('UPDATE ma_approval_steps SET approver_user_id = NULL WHERE approver_user_id = ?').run(tl2);
+      await db.prepare('DELETE FROM notifications WHERE recipient_id = ?').run(tl2);
+      await db.prepare('DELETE FROM users WHERE id = ?').run(tl2);
+    }
+  });
 });

@@ -1829,6 +1829,114 @@ async function runReminders(now = new Date()) {
   return { checked: rows.length + waiting.length, sent };
 }
 
+
+// ─── Re-routing open approvals after a team change (Dec 5, 2026) ───────────
+//
+// The approvers are worked out from the team structure when an MA is filed (buildSteps). When
+// Admin then changes the structure (a Team Lead, a head, a role, a territory, Marketing approvers),
+// an MA still waiting for approval would keep going to the old people. This brings every MA that
+// is still pending_approval back in line:
+//   - steps already APPROVED stay as they are (that decision was made; a new step with the same
+//     label is not asked again);
+//   - every undecided step (waiting, pending, skipped) is worked out again with buildSteps;
+//   - when the result differs, the undecided steps are replaced: the old emailed link stops
+//     working, the first new step is sent (email + on-screen), and the history says what changed.
+// Nothing happens to an MA whose approvers are unchanged.
+
+const describeStep = (s) => (s.skip ? `${s.label}: skipped` : `${s.label}: ${s.name || s.email || '—'}`);
+
+async function rerouteOne(ma) {
+  const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(ma.requester_id);
+  if (!requester) return null;
+  let fresh;
+  try { fresh = await buildSteps(requester, ma.department); } catch (err) {
+    if (err instanceof MaError) return null; // no route any more: leave it as it is
+    throw err;
+  }
+  const current = await db.prepare(
+    'SELECT * FROM ma_approval_steps WHERE ma_id = ? AND round = ? ORDER BY step_order'
+  ).all(ma.id, ma.round);
+  const approved = current.filter((s) => s.status === 'approved');
+  const undecided = current.filter((s) => ['waiting', 'pending', 'skipped'].includes(s.status));
+  if (current.some((s) => ['rejected', 'returned'].includes(s.status))) return null;
+  const approvedLabels = new Set(approved.map((s) => lower(s.label)));
+  const approvedBy = new Set(approved.map((s) => lower(s.approver_email)).filter(Boolean));
+  const wanted = fresh
+    .filter((s) => !approvedLabels.has(lower(s.label)))
+    .map((s) => (!s.skip && approvedBy.has(lower(s.email)) ? { ...s, skip: 'Same approver as an earlier step.' } : s));
+
+  const key = (s) => `${lower(s.label)}|${s.skip ? 'skip' : lower(s.email)}`;
+  const before = undecided.map((s) => key({ label: s.label, email: s.approver_email, skip: s.status === 'skipped' ? s.skip_reason : null }));
+  const after = wanted.map(key);
+  if (before.length === after.length && before.every((k, i) => k === after[i])) return null;
+
+  const was = undecided.map((s) => describeStep({ label: s.label, name: s.approver_name, email: s.approver_email, skip: s.status === 'skipped' })).join('; ') || 'none';
+  const now = wanted.map(describeStep).join('; ') || 'none';
+  await db.transaction(async () => {
+    // Re-read inside the transaction: someone may have decided meanwhile.
+    const still = await db.prepare("SELECT status, round FROM ma_requests WHERE id = ?").get(ma.id);
+    if (!still || still.status !== 'pending_approval' || Number(still.round) !== Number(ma.round)) return;
+    const decidedNow = await db.prepare(
+      "SELECT COUNT(*) AS n FROM ma_approval_steps WHERE ma_id = ? AND round = ? AND status IN ('approved','rejected','returned')"
+    ).get(ma.id, ma.round);
+    if (Number(decidedNow.n) !== approved.length) return;
+    await db.prepare("DELETE FROM ma_approval_steps WHERE ma_id = ? AND round = ? AND status IN ('waiting','pending','skipped')")
+      .run(ma.id, ma.round);
+    const ins = db.prepare(
+      `INSERT INTO ma_approval_steps (ma_id, round, step_order, label, approver_name, approver_email, approver_user_id, status, skip_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    let order = approved.reduce((m, s) => Math.max(m, Number(s.step_order)), 0);
+    for (const s of wanted) {
+      order += 1;
+      await ins.run(ma.id, ma.round, order, s.label, s.name, s.email, s.user_id, s.skip ? 'skipped' : 'waiting', s.skip);
+    }
+    await logEvent(ma.id, 'rerouted', {
+      actor: { name: 'Getmeds' }, label: 'Team structure changed', via: 'system',
+      note: `Approvers updated to match User Management. Was: ${was}. Now: ${now}.`
+    });
+    await advance(ma.id);
+  })();
+  console.log(`[MA] ${mktgNo(ma.ma_number)} re-routed after a team change. Was: ${was}. Now: ${now}.`);
+  return { id: ma.id, number: mktgNo(ma.ma_number), was, now };
+}
+
+/** Every MA still waiting for approval, re-checked against the current team structure. */
+async function rerouteOpen() {
+  if (!isEnabled()) return { checked: 0, changed: [] };
+  const open = await db.prepare("SELECT * FROM ma_requests WHERE status = 'pending_approval' ORDER BY id").all();
+  const changed = [];
+  for (const ma of open) {
+    try {
+      const r = await rerouteOne(ma);
+      if (r) changed.push(r);
+    } catch (err) {
+      console.error(`[MA] Could not re-check the approvers of ${mktgNo(ma.ma_number)}: ${err.message}`);
+    }
+  }
+  return { checked: open.length, changed };
+}
+
+/**
+ * Called after Admin changes something the approvers depend on. Waits a few seconds so a burst of
+ * edits (several Moves in a row) is checked once, and runs under a lock so two servers do not
+ * re-route the same MA twice.
+ */
+let _rerouteTimer = null;
+function scheduleReroute(delayMs = Number(process.env.MA_REROUTE_DELAY_MS ?? 5000)) {
+  if (!isEnabled()) return;
+  // Tests call rerouteOpen() directly; a timer firing in the middle of another test would not help.
+  if (process.env.NODE_ENV === 'test') return;
+  clearTimeout(_rerouteTimer);
+  _rerouteTimer = setTimeout(() => {
+    _rerouteTimer = null;
+    const { withLock } = require('./cronLock');
+    withLock('ma_reroute', 2 * 60 * 1000, () => rerouteOpen())
+      .catch((err) => console.error('[MA] Re-routing open approvals failed:', err.message));
+  }, delayMs);
+  if (_rerouteTimer.unref) _rerouteTimer.unref();
+}
+
 module.exports = {
   isEnabled, MaError,
   formOptions, financeOptions, teamOptions, getRoutes, setRoute, setDepartmentMap, previewRoute, routePeople,
@@ -1837,6 +1945,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders,
+  runReminders, rerouteOpen, scheduleReroute,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

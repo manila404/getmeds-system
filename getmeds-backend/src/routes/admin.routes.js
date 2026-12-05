@@ -7,6 +7,19 @@ const adminController = require('../controllers/admin.controller');
 router.use(requireAuth);
 router.use(isAdmin);
 
+// Dec 5, 2026: a Marketing Activity still waiting for approval follows the team structure. Any
+// change saved here (accounts, roles, Team Leads, territories, heads, approvers) re-checks who
+// approves the open ones, a few seconds later (marketingActivityService.scheduleReroute).
+const rerouteAfterChange = (req, res, next) => {
+  if (req.method !== 'GET') {
+    res.on('finish', () => {
+      if (res.statusCode < 400) require('../services/marketingActivityService').scheduleReroute();
+    });
+  }
+  next();
+};
+router.use(rerouteAfterChange);
+
 // Route to get all users: GET /api/admin/users
 
 router.get('/users', adminController.getAllUsers);

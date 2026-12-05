@@ -24,8 +24,13 @@ router.get('/team', requireRole(...ALL), c.team);
 router.post('/romi-preview', requireRole(...ALL), c.romiPreview);
 router.get('/finance-options', requireRole('finance', 'admin'), c.financeOptions);
 router.get('/routes', requireRole('admin'), c.getRoutes);
-router.put('/routes', requireRole('admin'), c.setRoute);
-router.put('/routes/department-map', requireRole('admin'), c.setDepartmentMap);
+// Dec 5, 2026: a changed approval route also re-checks the MAs still waiting for approval.
+const reroute = (req, res, next) => {
+  res.on('finish', () => { if (res.statusCode < 400) require('../services/marketingActivityService').scheduleReroute(); });
+  next();
+};
+router.put('/routes', requireRole('admin'), reroute, c.setRoute);
+router.put('/routes/department-map', requireRole('admin'), reroute, c.setDepartmentMap);
 router.get('/routes/preview', requireRole('admin'), c.previewRoute);
 router.get('/routes/people', requireRole('admin'), c.routePeople);
 

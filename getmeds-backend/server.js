@@ -94,6 +94,9 @@ async function main() {
         .catch((err) => console.error('[MA] Reminder run failed:', err.message));
       setTimeout(runMa, 60 * 1000);
       setInterval(runMa, 60 * 60 * 1000);
+      // Dec 5, 2026: on start, bring MAs still waiting for approval in line with the team structure
+      // (covers anything changed while this server was down, or before this check existed).
+      marketing.scheduleReroute(30 * 1000);
       console.log('   Marketing Activities: ON — liquidation reminders checked every hour.\n');
     }
   });
