@@ -7,7 +7,7 @@ import UserDetailsModal from '../../components/admin/UserDetailsModal';
 import TeamStructurePanel from '../../components/admin/TeamStructurePanel';
 import AccountsByTeam from '../../components/admin/AccountsByTeam';
 import PaginationFooter from '../../components/finance/PaginationFooter';
-import { Users, UserPlus, RefreshCw, Shield, Check, Ban, Clock, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Users, UserPlus, RefreshCw, Shield, Check, Ban, Clock, ArrowUpDown, ArrowUp, ArrowDown, Search } from 'lucide-react';
 import { roleLabel } from '../../constants/roles';
 import { formatPHT } from '../../utils/dateUtils';
 
@@ -61,6 +61,7 @@ const PAGE_SIZE = 15;
 
 const UsersPage = () => {
   const [users, setUsers] = useState([]);
+  const allUsers = users;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -92,6 +93,8 @@ const UsersPage = () => {
   const [tab, setTab] = useState('accounts');
   // Within Accounts: 'team' (where each person sits) or 'list' (the flat table).
   const [view, setView] = useState('team');
+  // Dec 5, 2026: one search box for both views (All accounts, and By team).
+  const [query, setQuery] = useState('');
 
   // Sep 11, 2026: the Zoho Salesperson list the details modal picks from.
   //
@@ -185,6 +188,11 @@ const UsersPage = () => {
    * load for no gain at this size.
    */
   const sortedUsers = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const users = q
+      ? allUsers.filter((u) => [getUserDisplayName(u), u.name, u.username, u.stored_username, u.email, u.salesperson, u.role, u.id && `#${u.id}`]
+        .filter(Boolean).join(' ').toLowerCase().includes(q))
+      : allUsers;
     // Sep 24, 2026: admins are always at the top, whatever the sort — the
     // accounts that can do the most stay where they are found first, and stay
     // on page 1. They are lifted out AFTER sorting, so admins are still in the
@@ -220,7 +228,7 @@ const UsersPage = () => {
       // Stable tie-break, so equal roles do not shuffle between renders.
       return (getUserDisplayName(a) || '').localeCompare(getUserDisplayName(b) || '');
     }));
-  }, [users, sort]);
+  }, [allUsers, sort, query]);
 
   // Sep 24, 2026: 15 accounts a page. The list used to render every user at
   // once, which made the page as long as the company is big.
@@ -362,18 +370,34 @@ const UsersPage = () => {
       {tab === 'structure' ? <TeamStructurePanel /> : (<>
       {/* Sep 26, 2026: the accounts, by team (where each person sits) or as the
           flat, paged list that was here before. */}
+      <div className="flex flex-wrap items-center gap-3">
       <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5" role="group" aria-label="How to show accounts">
-        {[['team', 'By team'], ['list', 'All accounts']].map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={view === key}
-            onClick={() => setView(key)}
-            className={`px-3 py-1 rounded text-[13px] font-semibold transition-colors ${view === key ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:bg-surface'}`}
-          >
-            {label}
-          </button>
-        ))}
+          {[['team', 'By team'], ['list', 'All accounts']].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={view === key}
+              onClick={() => setView(key)}
+              className={`px-3 py-1 rounded text-[13px] font-semibold transition-colors ${view === key ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:bg-surface'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="relative flex-1 min-w-[220px] max-w-md">
+          <Search className="w-4 h-4 text-ink-secondary absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); }}
+            placeholder="Search name, email, username, Zoho salesperson, role…"
+            aria-label="Search accounts"
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-getmeds-blue"
+          />
+        </div>
+        {query.trim() && view === 'list' && (
+          <span className="text-xs text-ink-secondary">{sortedUsers.length} match{sortedUsers.length === 1 ? '' : 'es'}</span>
+        )}
       </div>
 
       {/* Error state */}
@@ -385,7 +409,7 @@ const UsersPage = () => {
           <LoadingSpinner size="lg" />
         </div>
       ) : view === 'team' ? (
-        <AccountsByTeam users={users} onOpen={setDetailsUserId} onShowList={() => setView('list')} onUsersChanged={() => fetchUsers({ silent: true })} />
+        <AccountsByTeam users={users} query={query} onOpen={setDetailsUserId} onShowList={() => setView('list')} onUsersChanged={() => fetchUsers({ silent: true })} />
       ) : (
         /* Users Table */
         <div className="bg-white shadow rounded-lg overflow-hidden border border-slate-200">

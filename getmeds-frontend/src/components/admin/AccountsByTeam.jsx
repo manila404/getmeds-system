@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, Plus, X, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, Plus, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import client from '../../api/client';
 import ManagerAccessTable from './ManagerAccessTable';
@@ -467,7 +467,11 @@ const NameDialog = ({ title, help, label, placeholder, withNote, onClose, onSave
 };
 
 /** A department: a title bar that opens and closes its contents. */
-const DeptCard = ({ title, sub, count, open, onToggle, children }) => (
+// Dec 5, 2026: `searching` (the page's search box): open when it has matches, hidden when none.
+const DeptCard = ({ title, sub, count, open: openProp, onToggle, children, searching = false, hits = 1 }) => {
+  if (searching && !hits) return null;
+  const open = searching || openProp;
+  return (
   <section className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
     <button type="button" onClick={onToggle} aria-expanded={open}
       className="w-full flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3.5 text-left hover:bg-slate-50">
@@ -480,7 +484,8 @@ const DeptCard = ({ title, sub, count, open, onToggle, children }) => (
     </button>
     {open && <div className="border-t border-slate-100">{children}</div>}
   </section>
-);
+  );
+};
 
 /** A plain list of accounts: who, role, a detail, Zoho salesperson, status. */
 const AccountTable = ({ rows, onOpen, showDetail }) => (
@@ -776,7 +781,12 @@ const AssignDialog = ({ assigning, candidates, onClose, onDone }) => {
   );
 };
 
-const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
+const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged, query = '' }) => {
+  // Dec 5, 2026: the page's search box (UsersPage) filters every department here too.
+  const q = query.trim().toLowerCase();
+  const searching = q !== '';
+  const matches = (u) => !searching || [u.name, u.first_name, u.last_name, u.username, u.stored_username, u.email, u.salesperson, u.role, roleLabel(u.role), u.operation_unit]
+    .filter(Boolean).join(' ').toLowerCase().includes(q);
   const qc = useQueryClient();
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['team-structure'],
@@ -791,8 +801,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
   const [showOthers, setShowOthers] = useState(false);
   const [editor, setEditor] = useState(null);
   const [moving, setMoving] = useState(null); // territory id whose Move menu is open
-  // Dec 5, 2026: search and sort for the Sales (CHC) teams.
-  const [teamQuery, setTeamQuery] = useState('');
+  // Dec 5, 2026: sort for the Sales (CHC) teams (search is the page's box: `query`).
   const [teamSort, setTeamSort] = useState('structure');
   // Dec 5, 2026: team lead being removed who still has people: pick where they go first.
   const [removingLead, setRemovingLead] = useState(null); // manager id
@@ -1013,7 +1022,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
   };
 
   const rowsFor = (roles, detailOf = () => '') => users
-    .filter((u) => roles.includes(String(u.role).toLowerCase()))
+    .filter((u) => roles.includes(String(u.role).toLowerCase()) && matches(u))
     .sort((a, b) => displayName(a).localeCompare(displayName(b)))
     .map((u) => ({
       key: `d-${u.id}`, user: u, name: displayName(u), roleText: roleLabel(u.role), zoho: u.salesperson || '', status: statusOf(u),
@@ -1022,11 +1031,11 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
 
   const mgmtRows = rowsFor(['management'], (u) => (approves.get(u.id) ? `Approves: ${approves.get(u.id).join(', ')}` : ''));
 
-  const unplacedReps = built.others.filter((u) => String(u.role).toLowerCase() === 'medrep').map((u) => ({
+  const unplacedReps = built.others.filter((u) => String(u.role).toLowerCase() === 'medrep' && matches(u)).map((u) => ({
     key: `o-${u.id}`, user: u, name: displayName(u), roleText: 'medrep', zoho: u.salesperson || '', status: statusOf(u), detail: '',
   }));
   // Nov 16, 2026: Team Leads are part of Sales (CHC) now; the ones the structure does not place yet.
-  const unplacedLeads = built.others.filter((u) => String(u.role).toLowerCase() === 'team_lead').map((u) => ({
+  const unplacedLeads = built.others.filter((u) => String(u.role).toLowerCase() === 'team_lead' && matches(u)).map((u) => ({
     key: `ol-${u.id}`, user: u, name: displayName(u), roleText: roleLabel(u.role), zoho: u.salesperson || '', status: statusOf(u),
     detail: `${u.sales_title ? `${u.sales_title} · ` : ''}${membersOf(u.id)} team member${membersOf(u.id) === 1 ? '' : 's'}${sharedNote(u.id)}`,
   }));
@@ -1035,7 +1044,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
   const totalVacant = built.sections.reduce((s, x) => s + x.c.counts.vacant, 0);
 
   // Operation: Pharmacy, Dispatcher, and whoever is not marked yet.
-  const opsUsers = users.filter((u) => String(u.role).toLowerCase() === 'dispatch')
+  const opsUsers = users.filter((u) => String(u.role).toLowerCase() === 'dispatch' && matches(u))
     .sort((a, b) => displayName(a).localeCompare(displayName(b)));
   const unitReady = users.some((u) => Object.prototype.hasOwnProperty.call(u, 'operation_unit'));
   const opsGroups = [
@@ -1052,8 +1061,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
 
   const subHeadLabel = 'text-[10.5px] font-bold uppercase tracking-wide text-ink-secondary';
 
-  const searching = teamQuery.trim() !== '';
-  const shownRows = (s) => arrangeRows(s.rows, teamQuery, teamSort);
+  const shownRows = (s) => arrangeRows(s.rows, query, teamSort);
 
   const channelSection = (s, label) => {
     const rowsShown = shownRows(s);
@@ -1093,7 +1101,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
   };
 
   const foldCard = (key, title, sub, count, body, startOpen = false) => {
-    const isOpen = Boolean(openDiv[key] ?? startOpen);
+    const isOpen = searching || Boolean(openDiv[key] ?? startOpen);
     return (
       <section key={key} className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <button type="button" onClick={() => setOpenDiv((s) => ({ ...s, [key]: !isOpen }))} aria-expanded={isOpen}
@@ -1121,38 +1129,30 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
         Management (Approval).
       </p>
 
-      <DeptCard title="Admin" sub={ADMIN_DEPT.sub} count={`${adminRows.length} account${adminRows.length === 1 ? '' : 's'}`}
+      <DeptCard searching={searching} hits={adminRows.length} title="Admin" sub={ADMIN_DEPT.sub} count={`${adminRows.length} account${adminRows.length === 1 ? '' : 's'}`}
         open={Boolean(openDept.admin)} onToggle={() => toggleDept('admin', Boolean(openDept.admin))}>
         <AccountTable rows={adminRows} onOpen={onOpen} />
       </DeptCard>
 
-      <DeptCard title="Finance" sub={FINANCE_DEPT.sub} count={`${financeRows.length} account${financeRows.length === 1 ? '' : 's'}`}
+      <DeptCard searching={searching} hits={financeRows.length} title="Finance" sub={FINANCE_DEPT.sub} count={`${financeRows.length} account${financeRows.length === 1 ? '' : 's'}`}
         open={Boolean(openDept.finance)} onToggle={() => toggleDept('finance', Boolean(openDept.finance))}>
         <AccountTable rows={financeRows} onOpen={onOpen} />
       </DeptCard>
 
       <DeptCard
+        searching={searching}
+        hits={mgmtRows.length + unplacedLeads.length + unplacedReps.length + built.sections.reduce((n, x) => n + shownRows(x).length, 0)}
         title="Sales (CHC)" sub={`Customer Happiness Coachee · ${built.divisions.filter((d) => d.inList).length} divisions`}
         open={Boolean(openDept.sales ?? true)} onToggle={() => toggleDept('sales', openDept.sales ?? true)}
         count={<>{totalTerritories} territories{totalVacant ? <span className="text-red-700"> · {totalVacant} vacant</span> : ''}</>}
       >
         <div className="p-4 space-y-3 bg-slate-50/50">
-          {foldCard('mgmt', 'Management (Approval)', 'Approve the orders of the divisions they hold', `${mgmtRows.length} account${mgmtRows.length === 1 ? '' : 's'}`,
+          {(!searching || mgmtRows.length > 0) && foldCard('mgmt', 'Management (Approval)', 'Approve the orders of the divisions they hold', `${mgmtRows.length} account${mgmtRows.length === 1 ? '' : 's'}`,
             <ManagerAccessTable rows={mgmtRows} onOpen={onOpen} />)}
 
-          {/* Dec 5, 2026: search and sort across every division's teams. */}
+          {/* Dec 5, 2026: sort the salespeople inside each team. */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 min-w-[220px] max-w-md">
-              <Search className="w-4 h-4 text-ink-secondary absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
-              <input
-                type="search"
-                value={teamQuery}
-                onChange={(e) => setTeamQuery(e.target.value)}
-                placeholder="Search person, team lead, Zoho territory, area…"
-                aria-label="Search the sales teams"
-                className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 bg-white text-sm focus:outline-none focus:ring-2 focus:ring-getmeds-blue"
-              />
-            </div>
+            <span className="text-xs font-semibold text-ink-secondary">Sort each team by</span>
             <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5" role="group" aria-label="Sort salespeople by">
               {SORTS.map((o) => (
                 <button key={o.key} type="button" onClick={() => setTeamSort(o.key)} aria-pressed={teamSort === o.key}
@@ -1206,9 +1206,10 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
             );
           })}
 
-          {foldCard('leads-out', 'Team leads not in a division', 'Their account is a Team Lead, but no division lists them yet', `${unplacedLeads.length} account${unplacedLeads.length === 1 ? '' : 's'}`,
+          {(!searching || unplacedLeads.length > 0) && foldCard('leads-out', 'Team leads not in a division', 'Their account is a Team Lead, but no division lists them yet', `${unplacedLeads.length} account${unplacedLeads.length === 1 ? '' : 's'}`,
             <AccountTable rows={unplacedLeads} onOpen={onOpen} showDetail />)}
 
+{(!searching || unplacedReps.length > 0) && (
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <button type="button" onClick={() => setShowOthers((v) => !v)} aria-expanded={showOthers}
               className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50">
@@ -1218,12 +1219,13 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
               </span>
               <span className="text-xs text-ink-secondary tabular-nums">{unplacedReps.length} accounts · their Zoho salesperson is not a territory in any division</span>
             </button>
-            {showOthers && <AccountTable rows={unplacedReps} onOpen={onOpen} />}
+            {(showOthers || searching) && <AccountTable rows={unplacedReps} onOpen={onOpen} />}
           </section>
+          )}
         </div>
       </DeptCard>
 
-      <DeptCard title="Operation" sub="Pharmacy and Dispatcher" count={`${opsUsers.length} account${opsUsers.length === 1 ? '' : 's'}`}
+      <DeptCard searching={searching} hits={opsUsers.length} title="Operation" sub="Pharmacy and Dispatcher" count={`${opsUsers.length} account${opsUsers.length === 1 ? '' : 's'}`}
         open={Boolean(openDept.ops)} onToggle={() => toggleDept('ops', Boolean(openDept.ops))}>
         {!unitReady && (
           <p className="px-4 pt-3 text-xs text-amber-800">Pharmacy / Dispatcher cannot be saved on this database yet: the departments migration has not run.</p>
@@ -1270,7 +1272,7 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged }) => {
       {addedDepts.map((dep) => {
         const memberIds = new Set(dep.members.map((m) => m.id));
         return (
-          <DeptCard key={`dep-${dep.id}`} title={dep.name} sub={dep.note || 'Added department'}
+          <DeptCard key={`dep-${dep.id}`} searching={searching} hits={dep.members.filter(matches).length} title={dep.name} sub={dep.note || 'Added department'}
             count={`${dep.members.length} account${dep.members.length === 1 ? '' : 's'}`}
             open={Boolean(openDept[`dep-${dep.id}`])} onToggle={() => toggleDept(`dep-${dep.id}`, Boolean(openDept[`dep-${dep.id}`]))}>
             <div className="p-4 space-y-3">
