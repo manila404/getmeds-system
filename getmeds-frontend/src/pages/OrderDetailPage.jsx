@@ -514,6 +514,22 @@ const OrderDetailPage = () => {
         toast.success('Order items updated.');
       }
       setIsEditingItems(false);
+      // Dec 5, 2026: the reload can take a few seconds (it checks Zoho first),
+      // and until then the table showed the old lines — "No Tax" right after
+      // saving VAT 12%. The saved lines from the response are shown at once.
+      if (Array.isArray(res.data?.items)) {
+        qc.setQueryData(['order', id], (old) => (old?.data ? {
+          ...old,
+          data: {
+            ...old.data,
+            items: res.data.items.map((it) => {
+              const prev = (old.data.items || []).find((p) => p.id === it.id);
+              return prev && prev.batches ? { ...it, batches: prev.batches } : it;
+            }),
+            order: res.data.order ? { ...old.data.order, ...res.data.order } : old.data.order,
+          },
+        } : old));
+      }
       qc.invalidateQueries({ queryKey: ['order', id] });
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not update items')
@@ -872,13 +888,19 @@ const OrderDetailPage = () => {
   };
 
   const diffOrderItems = () => {
-    const origByProduct = new Map((data?.data?.items || []).map((it) => [String(it.product_id), it]));
+    // Dec 5, 2026: one product can be on two lines (B1T1: the paid line and
+    // the free ₱0 line). Lines of the same product are paired in order now;
+    // keyed by product alone, both were compared with the last (₱0) line.
+    const origByProduct = new Map();
+    for (const it of (data?.data?.items || [])) {
+      const k = String(it.product_id);
+      if (!origByProduct.has(k)) origByProduct.set(k, []);
+      origByProduct.get(k).push(it);
+    }
     const changes = [];
-    const seen = new Set();
     for (const row of draftItems) {
       const pid = String(row.product_id);
-      seen.add(pid);
-      const orig = origByProduct.get(pid);
+      const orig = (origByProduct.get(pid) || []).shift();
       const name = row.name || orig?.product_name || pid;
       const after = describeDraftLine(row);
       if (!orig) {
@@ -891,8 +913,7 @@ const OrderDetailPage = () => {
       });
       if (before !== after) changes.push({ label: name, before, after });
     }
-    for (const [pid, orig] of origByProduct) {
-      if (seen.has(pid)) continue;
+    for (const orig of [...origByProduct.values()].flat()) {
       changes.push({
         label: `${orig.product_name} — removed`,
         before: describeDraftLine({

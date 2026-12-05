@@ -197,24 +197,38 @@ const DetailsChange = ({ e }) => {
   );
 };
 
-// Dec 5, 2026: "Items updated" — each line that changed, old values crossed
-// out, like the Confirm changes pop-up. Older entries have no item_lines, only
-// "was: … ; now: …" text, which is shown as it is.
-const lineLabel = (l) => `Qty ${l.qty} · ${priceText(l.price)} · Tax ${l.tax}%`;
+// Dec 5, 2026: "Items updated" — only the lines that changed, old values
+// crossed out, like the Confirm changes pop-up. New entries carry item_lines
+// (qty, price, tax per line); older ones only "60x AmiGet, 10x AmloGet 10, …"
+// text, which is read back into lines the same way. Lines are paired by
+// product, in order (one product can be on two lines, e.g. B1T1).
+const parseItemsSummary = (text) => String(text || '').split(/,\s(?=\d+x\s)/).map((part) => {
+  const m = part.trim().match(/^(\d+(?:\.\d+)?)x\s(.+?)(?:\s@\s₱([\d.]+))?$/);
+  return m ? { name: m[2].trim(), qty: Number(m[1]), price: m[3] != null ? Number(m[3]) : null, tax: null } : null;
+}).filter(Boolean);
+const lineLabel = (l) => [`Qty ${l.qty}`, l.price != null ? priceText(l.price) : null, l.tax != null ? `Tax ${l.tax}%` : null].filter(Boolean).join(' · ');
+const sameLine = (a, b) => a.qty === b.qty && (a.price ?? null) === (b.price ?? null) && (a.tax ?? null) === (b.tax ?? null);
+function diffItemLines(before, after) {
+  const queue = new Map();
+  for (const l of before) { if (!queue.has(l.name)) queue.set(l.name, []); queue.get(l.name).push(l); }
+  const rows = [];
+  for (const b of after) {
+    const a = (queue.get(b.name) || []).shift();
+    if (!a) rows.push({ name: b.name, from: null, to: lineLabel(b) });
+    else if (!sameLine(a, b)) rows.push({ name: b.name, from: lineLabel(a), to: lineLabel(b) });
+  }
+  for (const a of [...queue.values()].flat()) rows.push({ name: a.name, from: lineLabel(a), to: null });
+  return rows;
+}
 const ItemsChange = ({ e }) => {
   const [open, setOpen] = useState(false);
   const zoho = zohoOutcome(e);
   const lines = e.meta.item_lines;
-  let rows = [];
-  if (lines && Array.isArray(lines.before) && Array.isArray(lines.after)) {
-    const n = Math.max(lines.before.length, lines.after.length);
-    for (let i = 0; i < n; i += 1) {
-      const a = lines.before[i]; const b = lines.after[i];
-      if (a && b && a.name === b.name && a.qty === b.qty && a.price === b.price && a.tax === b.tax) continue;
-      rows.push({ name: (b || a).name, from: a ? lineLabel(a) : null, to: b ? lineLabel(b) : null, renamed: a && b && a.name !== b.name ? a.name : null });
-    }
-  }
-  const legacy = !lines && (e.meta.oldItemsSummary || e.meta.newItemsSummary);
+  const hasLines = lines && Array.isArray(lines.before) && Array.isArray(lines.after);
+  const hasText = !hasLines && (e.meta.oldItemsSummary || e.meta.newItemsSummary);
+  const rows = hasLines ? diffItemLines(lines.before, lines.after)
+    : hasText ? diffItemLines(parseItemsSummary(e.meta.oldItemsSummary), parseItemsSummary(e.meta.newItemsSummary))
+      : [];
   const shown = open ? rows : rows.slice(0, 3);
   const total = Number(e.meta.total_amount);
   const oldTotal = Number(e.meta.old_total);
@@ -226,19 +240,13 @@ const ItemsChange = ({ e }) => {
         {zoho === 'ok' && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Sent to Zoho</span>}
         {zoho === 'failed' && <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">Zoho not updated</span>}
       </p>
-      {legacy ? (
-        <div className="mt-1.5 space-y-0.5 leading-snug">
-          <p><span className="font-semibold text-ink-primary">Was:</span> <span className="text-ink-secondary line-through decoration-slate-400">{e.meta.oldItemsSummary}</span></p>
-          <p><span className="font-semibold text-ink-primary">Now:</span> <span className="font-medium text-ink-primary">{e.meta.newItemsSummary}</span></p>
-        </div>
-      ) : rows.length === 0 ? (
-        <p className="mt-1 text-ink-secondary">{lines ? 'No line values changed.' : cleanNote(e)}</p>
+      {rows.length === 0 ? (
+        <p className="mt-1 text-ink-secondary">{hasLines || hasText ? 'No quantity or price changed.' : cleanNote(e)}</p>
       ) : (
         <ul className="mt-1.5 space-y-1.5">
           {shown.map((r, i) => (
             <li key={i} className="leading-snug">
               <span className="font-semibold text-ink-primary">{r.name}</span>
-              {r.renamed && <span className="text-ink-secondary"> (was {r.renamed})</span>}
               {!r.from && <span className="ml-1 px-1 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">added</span>}
               {!r.to && <span className="ml-1 px-1 rounded bg-red-100 text-red-800 text-[10px] font-semibold">removed</span>}
               <span className="block">
