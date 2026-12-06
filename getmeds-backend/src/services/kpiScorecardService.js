@@ -274,7 +274,13 @@ async function ist(month, { prefix, today = manilaToday() } = {}) {
   if (!k.available) return { month, available: false, reason: k.reason };
   let people = k.people;
   const ch = prefix ? CHANNEL_OF_PREFIX[String(prefix).toUpperCase()] : null;
-  if (prefix) people = people.filter((p) => p.channel === ch);
+  // Dec 7, 2026: or whose own Zoho name carries the prefix, so people of a team removed or renamed
+  // on Org changes (STC's, now directly under RX) still count under STC.
+  if (prefix) {
+    const pre = String(prefix).toUpperCase();
+    const hasPrefix = new Set(accts.filter((a) => String(a.salesperson || '').split('|')[0].trim().toUpperCase() === pre).map((a) => a.user_id));
+    people = people.filter((p) => p.channel === ch || hasPrefix.has(p.user_id));
+  }
   return { ...computeIst(people, month, today), not_linked_php: prefix ? null : k.unlinked.total, zoho_total_php: totalWithTax };
 }
 

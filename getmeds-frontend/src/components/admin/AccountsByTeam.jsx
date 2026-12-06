@@ -96,7 +96,8 @@ const groupDivisions = (sections) => {
     d.subs.sort((a, b) => rankSub(a) - rankSub(b));
     const hasNamedSubs = d.subs.some((x) => x.sub);
     // The plain "B2B" channel next to NBD / CRR holds the people not yet placed in either.
-    for (const x of d.subs) x.label = x.sub || (hasNamedSubs ? `${d.div} · not yet placed` : d.div);
+    // Dec 7, 2026: the division's own unit ("RX", made on Org changes when a team is removed into it).
+    for (const x of d.subs) x.label = x.sub || (hasNamedSubs ? `${d.div} · directly under the head` : d.div);
     d.inList = DIVISION_ORDER.includes(d.div);
     d.heads = [...new Set(d.subs.map((x) => x.c.head_name).filter(Boolean))];
     d.territories = d.subs.reduce((n, x) => n + x.c.counts.territories, 0);

@@ -18,6 +18,28 @@
  *   add_lead      { channel_id, user_id }             a new team lead in a team
  *   remove_lead   { manager_id, move_to }             remove a team lead; their people move to move_to
  *   set_team_lead { user_id, team_lead_id }           a person's own Team Lead setting (what orders use)
+ * Dec 7, 2026: the teams themselves (org creation):
+ *   add_team      { division, name }                  a new team "<division> · <name>" headed by the requester;
+ *                                                     no name = the division's own unit ("RX"), for people
+ *                                                     directly under the Head
+ *   rename_team   { channel_id, name, division? }     rename a "<division> · <name>" team, or move it to another division
+ *   move_lead     { manager_id, to_channel_id }       a team lead, with everyone under them, to another team
+ *   remove_team   { channel_id, move_to_channel_id }  remove a team; its team leads and people move to the other
+ *                 { channel_id, to_division: true }   team, or directly under the division ("STC goes, its people
+ *                                                     are RX's directly"), that unit made when there is none
+ *   remove_division { division, move_to_channel_id }  every team of a division the requester heads all of, its
+ *                                                     people to one team elsewhere (made earlier in the same request,
+ *                                                     so "remove RX, make ONC · Main, everyone goes there" is one request)
+ * A change can name a team made earlier in the same request: add_team carries `ref` ("new:1") and
+ * later changes use that ref where a team id goes. A request is tried in full before it is sent
+ * (applied in a transaction that is then rolled back), so it cannot leave people without a team.
+ * A Head may start a new division (a code nobody uses yet); in an existing division, only one they
+ * head a team in.
+ * Teams stay named "<division> · <name>": the division is read from the name everywhere (KPI, order
+ * access, MKTG approvals), so a team moved or made here lands in the right division with no other setting.
+ * Zoho salesperson names ("STC | NOEL") and the orders' division do not change.
+ *
+ * Admin can use the same changes for any team; Admin's own requests are applied at once.
  * After the moves, the Team Lead setting of every salesperson touched follows the team lead they now
  * sit under (salesStructureService.applyTeamLeads, the same rule as User Management's "TL differs").
  *
@@ -32,7 +54,8 @@ const structure = require('./salesStructureService');
 
 const lower = (s) => String(s || '').trim().toLowerCase();
 const nowIso = () => new Date().toISOString();
-const KINDS = ['move_person', 'set_lead', 'add_lead', 'remove_lead', 'set_team_lead'];
+const KINDS = ['move_person', 'set_lead', 'add_lead', 'remove_lead', 'set_team_lead', 'add_team', 'rename_team', 'move_lead', 'remove_team', 'remove_division'];
+const chain = require('./maApprovalChain');
 const MAX_OPS = 50;
 
 class OrgChangeError extends Error {
@@ -49,6 +72,16 @@ async function headScope(userId) {
   return new Set(rows.map((r) => Number(r.id)));
 }
 
+/** Admin may change any team. Anyone else: the teams they head. */
+const ALL = { all: true, size: Infinity, has: () => true };
+async function scopeFor(user) {
+  if (user && user.role === 'admin') return ALL;
+  return headScope(user.id);
+}
+async function userRow(id) {
+  return db.prepare('SELECT id, name, role FROM users WHERE id = ?').get(Number(id));
+}
+
 async function notify(userIds, message, id) {
   const ids = [...new Set((userIds || []).filter(Boolean))];
   const payload = JSON.stringify({ link: id ? `/org-changes?id=${id}` : '/org-changes', event_type: 'ORG_CHANGE' });
@@ -61,14 +94,18 @@ const admins = async () => (await db.prepare("SELECT id FROM users WHERE role = 
 
 /** What a Head sees: only the teams they head, from the same structure User Management shows. */
 async function myOrg(user) {
-  const scope = await headScope(user.id);
+  const scope = await scopeFor(user);
   const all = await structure.getStructure();
-  const teams = all.heads.flatMap((h) => h.channels).filter((c) => scope.has(Number(c.id)));
+  const teams = all.heads.flatMap((h) => h.channels).filter((c) => scope.has(Number(c.id)))
+    .map((c) => ({ ...c, division: chain.divisionOf(c.name).div, team: chain.divisionOf(c.name).sub }));
   // Accounts a Head can name as a team lead: active Team Lead accounts.
   const leads = await db.prepare(
     "SELECT id, name FROM users WHERE is_active = 1 AND role = 'team_lead' AND (approval_status IS NULL OR approval_status = 'approved') ORDER BY name"
   ).all();
-  return { is_head: scope.size > 0, teams, lead_accounts: leads };
+  const heads = user.role === 'admin'
+    ? await db.prepare("SELECT id, name FROM users WHERE is_active = 1 AND role IN ('team_lead', 'management', 'admin') ORDER BY name").all()
+    : [];
+  return { is_head: scope.size > 0, is_admin: Boolean(scope.all), teams, lead_accounts: leads, head_accounts: heads };
 }
 
 // ─── Checking one operation against the org as it is now ──────────────────
@@ -86,11 +123,59 @@ async function activeLead(userId) {
   ).get(Number(userId));
 }
 
+// ─── Teams (Dec 7, 2026) ────────────────────────────────────────────────────
+
+const DIV_RE = /^[A-Z0-9&]{1,12}$/;
+const divOf = (name) => chain.divisionOf(name).div;
+/** The division's own unit: the team named just the division ("RX"; for HOS, HOSP). */
+const isDivisionUnit = (c, div) => lower(c.name) === lower(div) || (div === 'HOS' && lower(c.name) === 'hosp');
+async function allChannels() {
+  return db.prepare('SELECT id, name, head_name, head_user_id FROM sales_channels ORDER BY sort_order, id').all();
+}
+async function channelRow(id) {
+  return db.prepare('SELECT id, name, head_name, head_user_id FROM sales_channels WHERE id = ?').get(Number(id));
+}
+/** A team's name part, checked: what people read after "RX · ". */
+function teamName(v) {
+  const n = String(v || '').replace(/\s+/g, ' ').trim();
+  if (n.length > 40) fail(400, 'VALIDATION_ERROR', 'Keep the team name to 40 characters.');
+  if (/[·|]/.test(n)) fail(400, 'VALIDATION_ERROR', 'A team name cannot contain "·" or "|".');
+  return n;
+}
+function divisionCode(v) {
+  const d = String(v || '').trim().toUpperCase();
+  if (!DIV_RE.test(d)) fail(400, 'VALIDATION_ERROR', 'Division is a short code like RX or HOS.');
+  return d;
+}
+/** The divisions a scope covers (a Head may add teams only in a division they already head a team in). */
+async function scopeDivisions(scope, chans) {
+  return new Set((chans || await allChannels()).filter((c) => scope.has(Number(c.id))).map((c) => divOf(c.name)));
+}
+/**
+ * Who heads a new unit of `div`: the requester when a Head asks; for Admin, the person heading most
+ * of that division's teams (Javed for RX), else `fallback`.
+ */
+function headFor(who, scope, div, chans, fallback) {
+  if (!scope.all) return { head_user_id: who.id, head_name: who.name };
+  const tally = new Map();
+  for (const c of chans) if (divOf(c.name) === div && c.head_name) {
+    const k = `${c.head_user_id || ''}|${c.head_name}`;
+    tally.set(k, (tally.get(k) || 0) + 1);
+  }
+  const best = [...tally.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (best) { const [id, name] = best[0].split('|'); return { head_user_id: id ? Number(id) : null, head_name: name }; }
+  return fallback;
+}
+async function peopleIn(where, param) {
+  return (await db.prepare(`SELECT t.id FROM sales_territories t JOIN sales_managers m ON m.id = t.manager_id WHERE ${where}`).all(param)).map((r) => r.id);
+}
+const nPeople = (n) => `${n} ${n === 1 ? 'person' : 'people'}`;
+
 /**
  * Checks `op` against the current org and `scope`, and returns it with what is needed to apply it and
  * a sentence for people. `expect` (stored on submit) catches a change made in between.
  */
-async function check(op, scope) {
+async function check(op, scope, who = {}) {
   const kind = op && op.kind;
   if (!KINDS.includes(kind)) fail(400, 'VALIDATION_ERROR', 'Unknown change.');
   const inScope = (channelId) => scope.has(Number(channelId));
@@ -158,6 +243,119 @@ async function check(op, scope) {
     };
   }
 
+  if (kind === 'add_team') {
+    const chans = await allChannels();
+    const div = divisionCode(op.division);
+    const name = teamName(op.name);
+    const divExists = chans.some((c) => divOf(c.name) === div);
+    if (!scope.all && divExists && !(await scopeDivisions(scope, chans)).has(div)) fail(403, 'OUT_OF_SCOPE', `${div} is headed by someone else; add teams in your own divisions or start a new one.`);
+    if (op.ref != null && !/^new:[\w-]{1,40}$/.test(String(op.ref))) fail(400, 'VALIDATION_ERROR', 'Bad reference for a new team.');
+    if (!scope.all && !(who && who.id)) fail(403, 'OUT_OF_SCOPE', 'Only a Head can add teams.');
+    const full = name ? `${div} · ${name}` : (div === 'HOS' ? 'HOSP' : div);
+    if (chans.some((c) => lower(c.name) === lower(full) || (!name && isDivisionUnit(c, div)))) fail(409, 'CONFLICT', `There is already a team called ${full}.`);
+    let head = null;
+    if (scope.all && op.head_user_id) {
+      const u = await db.prepare('SELECT id, name FROM users WHERE id = ? AND is_active = 1').get(Number(op.head_user_id));
+      if (!u) fail(400, 'VALIDATION_ERROR', 'Choose an active account to head the team.');
+      head = { head_user_id: u.id, head_name: u.name };
+    }
+    head = head || headFor(who, scope, div, chans, { head_user_id: who.id || null, head_name: who.name || 'Admin' });
+    return {
+      op: { kind, division: div, name, head_user_id: head.head_user_id, head_name: head.head_name, ...(op.ref ? { ref: String(op.ref) } : {}) },
+      text: name ? `New team ${full}${divExists ? '' : ` (new division ${div})`}, headed by ${head.head_name}` : `New unit ${full} for people directly under the Head (${head.head_name})`,
+      territories: []
+    };
+  }
+
+  if (kind === 'rename_team') {
+    const c = await channelRow(op.channel_id);
+    if (!c || !scope.has(c.id)) fail(403, 'OUT_OF_SCOPE', 'That team is not in your teams.');
+    const parts = String(c.name).match(/^(.+?)\s*·\s*(.+)$/);
+    if (!parts) fail(400, 'VALIDATION_ERROR', `${c.name} is a division's own unit; its name is used by KPI and order access. Ask Admin.`);
+    const chans = await allChannels();
+    const fromDiv = divOf(c.name);
+    const div = op.division ? divisionCode(op.division) : fromDiv;
+    const name = teamName(op.name !== undefined ? op.name : parts[2]);
+    if (!name) fail(400, 'VALIDATION_ERROR', 'Give the team a name.');
+    if (div !== fromDiv && !scope.all && chans.some((x) => divOf(x.name) === div) && !(await scopeDivisions(scope, chans)).has(div)) fail(403, 'OUT_OF_SCOPE', `${div} is headed by someone else; move teams into your own divisions or a new one.`);
+    const full = `${div} · ${name}`;
+    if (full === c.name) fail(400, 'VALIDATION_ERROR', `${c.name} already has that name.`);
+    if (chans.some((x) => x.id !== c.id && lower(x.name) === lower(full))) fail(409, 'CONFLICT', `There is already a team called ${full}.`);
+    if (op.expect_name !== undefined && op.expect_name !== c.name) fail(409, 'STALE', `${op.expect_name} was renamed since this was requested.`);
+    return {
+      op: { kind, channel_id: c.id, division: div, name, expect_name: c.name },
+      text: div !== fromDiv ? `Move team ${c.name} to ${div} as ${full}` : `Rename team ${c.name} to ${full}`,
+      territories: []
+    };
+  }
+
+  if (kind === 'move_lead') {
+    const m = await managerRow(op.manager_id);
+    if (!m || !inScope(m.channel_id)) fail(403, 'OUT_OF_SCOPE', 'That team lead is not in your teams.');
+    if (m.acts_as_head) fail(400, 'VALIDATION_ERROR', 'The Head\'s own people move with "Remove team" or one by one.');
+    const to = await channelRow(op.to_channel_id);
+    if (!to || !inScope(to.id)) fail(403, 'OUT_OF_SCOPE', 'Move team leads only to your teams.');
+    if (to.id === m.channel_id) fail(400, 'VALIDATION_ERROR', `${leadName(m)} is already in ${to.name}.`);
+    if (op.expect_channel != null && Number(op.expect_channel) !== m.channel_id) fail(409, 'STALE', `${leadName(m)} was moved since this was requested.`);
+    const from = await channelRow(m.channel_id);
+    const terrs = await peopleIn('t.manager_id = ?', m.id);
+    return {
+      op: { kind, manager_id: m.id, to_channel_id: to.id, expect_channel: m.channel_id },
+      text: `Move team lead ${leadName(m)} and their ${nPeople(terrs.length)} from ${from.name} to ${to.name}`,
+      territories: terrs
+    };
+  }
+
+  if (kind === 'remove_team') {
+    const c = await channelRow(op.channel_id);
+    if (!c || !scope.has(c.id)) fail(403, 'OUT_OF_SCOPE', 'That team is not in your teams.');
+    const chans = await allChannels();
+    const div = divOf(c.name);
+    let to = null;
+    let make = null;
+    if (op.to_division) {
+      to = chans.find((x) => x.id !== c.id && isDivisionUnit(x, div)) || null;
+      if (!to) {
+        if (isDivisionUnit(c, div)) fail(400, 'VALIDATION_ERROR', `${c.name} is ${div}'s own unit; choose a team for its people.`);
+        make = { division: div, ...headFor(who, scope, div, chans.filter((x) => x.id !== c.id), { head_user_id: c.head_user_id, head_name: c.head_name }) };
+      }
+    } else {
+      to = await channelRow(op.move_to_channel_id);
+      if (!to || to.id === c.id) fail(400, 'VALIDATION_ERROR', `Choose where ${c.name}'s people go.`);
+    }
+    if (to && !scope.has(to.id)) fail(403, 'OUT_OF_SCOPE', `${to.name} is not in your teams; choose one of yours.`);
+    const leads = Number((await db.prepare('SELECT COUNT(*) AS n FROM sales_managers WHERE channel_id = ? AND acts_as_head = false').get(c.id)).n);
+    const terrs = await peopleIn('m.channel_id = ?', c.id);
+    const dest = to ? to.name : `${div} (new; directly under ${make.head_name})`;
+    return {
+      op: { kind, channel_id: c.id, ...(to ? { move_to_channel_id: to.id } : { to_division: true }) },
+      text: `Remove team ${c.name}; its ${leads} team ${leads === 1 ? 'lead' : 'leads'} and ${nPeople(terrs.length)} move to ${dest}`,
+      territories: terrs,
+      make
+    };
+  }
+
+  if (kind === 'remove_division') {
+    const chans = await allChannels();
+    const div = divisionCode(op.division);
+    const list = chans.filter((x) => divOf(x.name) === div);
+    if (!list.length) fail(400, 'STALE', `There is no division ${div}.`);
+    const notMine = list.filter((x) => !scope.has(x.id));
+    if (notMine.length) fail(403, 'OUT_OF_SCOPE', `${div} has teams headed by someone else (${notMine.map((x) => x.name).join(', ')}); remove your own teams one by one.`);
+    const to = await channelRow(op.move_to_channel_id);
+    if (!to || divOf(to.name) === div) fail(400, 'VALIDATION_ERROR', `Choose a team outside ${div} for its people.`);
+    if (!scope.has(to.id)) fail(403, 'OUT_OF_SCOPE', `${to.name} is not in your teams; choose one of yours.`);
+    const ids = list.map((x) => x.id);
+    const leads = Number((await db.prepare('SELECT COUNT(*) AS n FROM sales_managers WHERE channel_id = ANY(?) AND acts_as_head = false').get([ids])).n);
+    const terrs = await peopleIn('m.channel_id = ANY(?)', [ids]);
+    return {
+      op: { kind, division: div, move_to_channel_id: to.id },
+      text: `Remove division ${div} (${list.map((x) => x.name).join(', ')}); its ${leads} team ${leads === 1 ? 'lead' : 'leads'} and ${nPeople(terrs.length)} move to ${to.name}`,
+      territories: terrs,
+      channels: ids
+    };
+  }
+
   // set_team_lead
   const person = await db.prepare('SELECT id, name, team_lead_id FROM users WHERE id = ? AND is_active = 1').get(Number(op.user_id));
   if (!person) fail(400, 'VALIDATION_ERROR', 'That person is not an active account.');
@@ -182,19 +380,6 @@ async function check(op, scope) {
   };
 }
 
-async function checkAll(ops, scope) {
-  if (!Array.isArray(ops) || !ops.length) fail(400, 'VALIDATION_ERROR', 'Add at least one change.');
-  if (ops.length > MAX_OPS) fail(400, 'VALIDATION_ERROR', `At most ${MAX_OPS} changes in one request.`);
-  const out = [];
-  for (const [i, op] of ops.entries()) {
-    try { out.push(await check(op, scope)); } catch (err) {
-      if (err instanceof OrgChangeError) { err.message = `Change ${i + 1}: ${err.message}`; }
-      throw err;
-    }
-  }
-  return out;
-}
-
 // ─── Requests ───────────────────────────────────────────────────────────────
 
 const shape = (r) => ({
@@ -206,14 +391,26 @@ const SELECT = `SELECT r.*, u.name AS requester_name, d.name AS decider_name FRO
   JOIN users u ON u.id = r.requester_id LEFT JOIN users d ON d.id = r.decided_by`;
 
 async function submit(user, body) {
-  const scope = await headScope(user.id);
+  const scope = await scopeFor(user);
   if (!scope.size) fail(403, 'NOT_A_HEAD', 'Only a Head can request org changes (set as head in User Management).');
-  const checked = await checkAll((body || {}).changes, scope);
+  // Tried in full, then rolled back: what is sent is known to apply, in order, to the org as it is.
+  const DRY = new Error('dry run');
+  let checked;
+  try {
+    await db.transaction(async () => {
+      ({ checked } = await runOps((body || {}).changes, user, user, (err, i) => fail(err.status, err.code, `Change ${i + 1}: ${err.message}`)));
+      throw DRY;
+    })();
+  } catch (err) {
+    if (err !== DRY) throw err;
+  }
   const note = String((body || {}).note || '').trim().slice(0, 1000) || null;
   const r = await db.prepare(
     `INSERT INTO org_change_requests (requester_id, status, note, operations, summary, created_at)
      VALUES (?, 'pending', ?, ?, ?, ?)`
   ).run(user.id, note, JSON.stringify(checked.map((c) => c.op)), JSON.stringify(checked.map((c) => c.text)), nowIso());
+  // Dec 7, 2026: Admin's own changes need nobody's approval; they are applied now.
+  if (scope.all) return approve(user, r.lastInsertRowid, 'Applied by Admin', { quiet: true });
   await notify(await admins(), `Org change request from ${user.name}: ${checked.length} change${checked.length === 1 ? '' : 's'} to review.`, r.lastInsertRowid);
   return get(user, r.lastInsertRowid);
 }
@@ -257,39 +454,110 @@ async function reject(admin, id, note) {
   return get(admin, r.id);
 }
 
-/** Admin approves: re-checked against the org now, applied in one go, then Team Leads follow. */
-async function approve(admin, id, note) {
+/** Applies one checked change. */
+async function applyOne(c, actor, i) {
+  const op = c.op;
+  let res = null;
+  const created = [];
+  if (op.kind === 'move_person') res = await structure.saveTerritory(op.territory_id, { manager_id: op.to_manager_id }, actor.id);
+  else if (op.kind === 'set_lead') {
+    const u = op.user_id ? await db.prepare('SELECT name FROM users WHERE id = ?').get(op.user_id) : null;
+    res = await structure.saveManager(op.manager_id, { user_id: op.user_id, ...(u ? { name: u.name } : {}) }, actor.id);
+  } else if (op.kind === 'add_lead') {
+    const u = await db.prepare('SELECT name FROM users WHERE id = ?').get(op.user_id);
+    res = await structure.saveManager(null, { channel_id: op.channel_id, user_id: op.user_id, name: u.name }, actor.id);
+  } else if (op.kind === 'remove_lead') res = await structure.deleteManager(op.manager_id, { moveTo: op.move_to });
+  else if (op.kind === 'set_team_lead') await db.prepare('UPDATE users SET team_lead_id = ? WHERE id = ?').run(op.team_lead_id, op.user_id);
+  else if (op.kind === 'add_team') {
+    res = await structure.saveChannel(null, { name: op.name ? `${op.division} · ${op.name}` : (op.division === 'HOS' ? 'HOSP' : op.division), head_name: op.head_name, head_user_id: op.head_user_id }, actor.id);
+    if (!res.error) { await structure.headRow(res.id, actor.id); created.push(res.id); }
+  } else if (op.kind === 'rename_team') res = await structure.saveChannel(op.channel_id, { name: `${op.division} · ${op.name}` }, actor.id);
+  else if (op.kind === 'move_lead') res = await structure.moveManager(op.manager_id, op.to_channel_id, actor.id);
+  else if (op.kind === 'remove_team') {
+    let to = op.move_to_channel_id;
+    if (!to) {
+      const made = await structure.saveChannel(null, { name: c.make.division === 'HOS' ? 'HOSP' : c.make.division, head_name: c.make.head_name, head_user_id: c.make.head_user_id }, actor.id);
+      if (made.error) res = made; else { to = made.id; created.push(made.id); }
+    }
+    if (to) res = await structure.removeChannel(op.channel_id, to, actor.id);
+  } else if (op.kind === 'remove_division') {
+    for (const id of c.channels) {
+      res = await structure.removeChannel(id, op.move_to_channel_id, actor.id);
+      if (res.error) break;
+    }
+  }
+  if (res && res.error) fail(res.error.status === 404 ? 409 : res.error.status, 'STALE', `Change ${i + 1}: ${res.error.message}`);
+  return { created, channel_id: op.kind === 'add_team' ? created[0] : null };
+}
+
+const REF_FIELDS = ['channel_id', 'to_channel_id', 'move_to_channel_id'];
+const EXPECT_FIELDS = ['expect_from', 'expect_channel', 'expect_user'];
+const isRef = (v) => typeof v === 'string' && v.startsWith('new:');
+
+/**
+ * Checks and applies changes in order (inside the caller's transaction). A team made by an earlier
+ * change is reachable by its ref; what is stored keeps the ref, so approving later makes it again.
+ * `onError(err, i)` turns a failed check into the right message for submitting or approving.
+ */
+async function runOps(raws, requester, actor, onError) {
+  if (!Array.isArray(raws) || !raws.length) fail(400, 'VALIDATION_ERROR', 'Add at least one change.');
+  if (raws.length > MAX_OPS) fail(400, 'VALIDATION_ERROR', `At most ${MAX_OPS} changes in one request.`);
+  const refs = new Map();
+  const created = new Set();
+  const touched = new Set();
+  const out = [];
+  for (const [i, raw] of raws.entries()) {
+    // The scope is read again before each change: a team made earlier in the request is theirs.
+    const scope = await scopeFor(requester);
+    const op = { ...raw };
+    for (const f of REF_FIELDS) {
+      if (!isRef(op[f])) continue;
+      if (!refs.has(op[f])) fail(400, 'VALIDATION_ERROR', `Change ${i + 1} names a new team that no earlier change makes.`);
+      op[f] = refs.get(op[f]);
+    }
+    let c;
+    try { c = await check(op, scope, requester); } catch (err) {
+      if (err instanceof OrgChangeError) onError(err, i);
+      throw err;
+    }
+    c.territories.forEach((t) => touched.add(t));
+    const res = await applyOne(c, actor, i);
+    res.created.forEach((id) => created.add(id));
+    if (c.op.kind === 'add_team' && c.op.ref) {
+      if (refs.has(c.op.ref)) fail(400, 'VALIDATION_ERROR', `Change ${i + 1}: two new teams share one reference.`);
+      refs.set(c.op.ref, res.channel_id);
+    }
+    const stored = { ...c.op };
+    for (const f of REF_FIELDS) if (isRef(raw[f])) stored[f] = raw[f];
+    for (const f of EXPECT_FIELDS) if (f === 'expect_channel' && created.has(stored[f])) delete stored[f];
+    out.push({ op: stored, text: c.text });
+  }
+  return { checked: out, touched };
+}
+
+/** Admin approves: re-checked against the org now (in order), applied in one go, then Team Leads follow. */
+async function approve(admin, id, note, { quiet = false } = {}) {
   const r = await db.prepare('SELECT * FROM org_change_requests WHERE id = ?').get(Number(id));
   if (!r) fail(404, 'NOT_FOUND', 'Request not found.');
   if (r.status !== 'pending') fail(409, 'NOT_PENDING', 'This request was already decided.');
-  const scope = await headScope(r.requester_id);
+  const requester = await userRow(r.requester_id);
   const ops = JSON.parse(r.operations || '[]');
-  const touched = new Set();
+  let touched = new Set();
 
-  await db.transaction(async () => {
-    for (const [i, raw] of ops.entries()) {
-      let c;
-      try { c = await check(raw, scope); } catch (err) {
-        if (err instanceof OrgChangeError) fail(err.status === 403 ? 409 : err.status, 'STALE', `Change ${i + 1} no longer fits the org: ${err.message} Reject it and ask for a new one.`);
-        throw err;
-      }
-      c.territories.forEach((t) => touched.add(t));
-      const op = c.op;
-      let res = null;
-      if (op.kind === 'move_person') res = await structure.saveTerritory(op.territory_id, { manager_id: op.to_manager_id }, admin.id);
-      else if (op.kind === 'set_lead') {
-        const u = op.user_id ? await db.prepare('SELECT name FROM users WHERE id = ?').get(op.user_id) : null;
-        res = await structure.saveManager(op.manager_id, { user_id: op.user_id, ...(u ? { name: u.name } : {}) }, admin.id);
-      } else if (op.kind === 'add_lead') {
-        const u = await db.prepare('SELECT name FROM users WHERE id = ?').get(op.user_id);
-        res = await structure.saveManager(null, { channel_id: op.channel_id, user_id: op.user_id, name: u.name }, admin.id);
-      } else if (op.kind === 'remove_lead') res = await structure.deleteManager(op.manager_id, { moveTo: op.move_to });
-      else if (op.kind === 'set_team_lead') await db.prepare('UPDATE users SET team_lead_id = ? WHERE id = ?').run(op.team_lead_id, op.user_id);
-      if (res && res.error) fail(res.error.status === 404 ? 409 : res.error.status, 'STALE', `Change ${i + 1}: ${res.error.message}`);
-    }
-    await db.prepare("UPDATE org_change_requests SET status = 'approved', decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?")
-      .run(admin.id, nowIso(), String(note || '').trim().slice(0, 1000) || null, r.id);
-  })();
+  try {
+    await db.transaction(async () => {
+      ({ touched } = await runOps(ops, requester, admin, (err, i) => {
+        if (quiet) fail(err.status, err.code, `Change ${i + 1}: ${err.message}`);
+        fail(err.status === 403 ? 409 : err.status, 'STALE', `Change ${i + 1} no longer fits the org: ${err.message} Reject it and ask for a new one.`);
+      }));
+      await db.prepare("UPDATE org_change_requests SET status = 'approved', decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ?")
+        .run(admin.id, nowIso(), String(note || '').trim().slice(0, 1000) || null, r.id);
+    })();
+  } catch (err) {
+    // Admin's own request that cannot be applied is not left waiting on Admin.
+    if (quiet) await db.prepare('DELETE FROM org_change_requests WHERE id = ? AND status = ?').run(r.id, 'pending');
+    throw err;
+  }
 
   // The people touched now report to the team lead they sit under (outside the transaction: a miss
   // here shows as "TL differs" in User Management, it does not undo the approved change).
@@ -304,9 +572,9 @@ async function approve(admin, id, note) {
     console.error(`[ORG_CHANGE] Team Leads not updated after request #${r.id}: ${err.message}`);
   }
   require('./marketingActivityService').scheduleReroute();
-  await notify([r.requester_id], 'Your org change request was approved and is now in User Management.', r.id);
-  console.log(`[ORG_CHANGE] admin #${admin.id} approved request #${r.id} from user #${r.requester_id} (${ops.length} changes)`);
+  if (!quiet) await notify([r.requester_id], 'Your org change request was approved and is now in User Management.', r.id);
+  console.log(`[ORG_CHANGE] admin #${admin.id} applied request #${r.id} from user #${r.requester_id} (${ops.length} changes)`);
   return get(admin, r.id);
 }
 
-module.exports = { OrgChangeError, headScope, myOrg, submit, list, get, cancel, approve, reject, pendingCount, KINDS };
+module.exports = { OrgChangeError, headScope, scopeFor, myOrg, submit, list, get, cancel, approve, reject, pendingCount, KINDS };

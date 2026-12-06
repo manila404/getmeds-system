@@ -103,7 +103,7 @@ test('HTTP: anyone signed in gets their status; only Admin approves', async () =
   const medrep = await login('medrep@getmeds.ph');
   const st = await request(app).get('/api/org-changes/status').set('Authorization', `Bearer ${medrep}`);
   expect(st.status).toBe(200);
-  expect(st.body.data).toEqual({ is_head: false, pending: 0 });
+  expect(st.body.data).toEqual({ is_head: false, can_edit: false, pending: 0 });
   const no = await request(app).post('/api/org-changes/1/approve').set('Authorization', `Bearer ${medrep}`).send({});
   expect(no.status).toBe(403);
-});
+}, 30000); // loads the whole app cold

@@ -88,6 +88,22 @@ async function plan() {
   ]);
 
   const chName = new Map(channels.map((c) => [c.id, c.name]));
+  // Dec 7, 2026: a team renamed, moved or made on Org changes ("RX · Specialty", the division's own
+  // "RX" unit) is not in CHANNEL_DIVISIONS: its divisions are then its people's Zoho prefixes
+  // ("STC | NOEL" -> STC) that orders use.
+  const prefixes = new Map();
+  for (const t of await db.prepare(
+    'SELECT m.channel_id, t.zoho_salesperson FROM sales_territories t JOIN sales_managers m ON m.id = t.manager_id'
+  ).all()) {
+    const p = String(t.zoho_salesperson || '').split('|')[0].trim();
+    if (!p || !(p in counts.by)) continue;
+    if (!prefixes.has(t.channel_id)) prefixes.set(t.channel_id, new Set());
+    prefixes.get(t.channel_id).add(p);
+  }
+  const divisionsOf = (id) => {
+    const named = divisionsOfChannel(chName.get(id));
+    return named.length ? named : [...(prefixes.get(id) || [])];
+  };
   // Channels that have an approver at all: "approves everything" means all of these.
   const approvedChannels = uniq(approvers.map((a) => a.channel_id));
 
@@ -123,8 +139,8 @@ async function plan() {
       return { ...base, status: 'full_access', proposed_divisions: [] };
     }
 
-    const proposed = uniq(inChannels.flatMap((id) => divisionsOfChannel(chName.get(id)))).sort();
-    const unmapped = inChannels.map((id) => chName.get(id)).filter((n) => !divisionsOfChannel(n).length);
+    const proposed = uniq(inChannels.flatMap((id) => divisionsOf(id))).sort();
+    const unmapped = inChannels.filter((id) => !divisionsOf(id).length).map((id) => chName.get(id));
     if (!proposed.length) return { ...base, status: 'blocked', reason: 'no_division_for_channels', unmapped_channels: unmapped, proposed_divisions: [] };
 
     const hasSubRules = userRules.some((r) => r.sub_division);

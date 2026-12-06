@@ -20,6 +20,8 @@ exports.myOrg = wrap((req) => svc.myOrg(req.user));
 // For the menu: is this account a Head (My org), and how many requests wait on Admin.
 exports.status = wrap(async (req) => ({
   is_head: (await svc.headScope(req.user.id)).size > 0,
+  // Dec 7, 2026: Admin edits any team from the same page (applied at once).
+  can_edit: isAdmin(req) || (await svc.headScope(req.user.id)).size > 0,
   pending: isAdmin(req) ? await svc.pendingCount() : 0
 }));
 exports.list = wrap((req) => svc.list(req.user, { status: req.query.status }));

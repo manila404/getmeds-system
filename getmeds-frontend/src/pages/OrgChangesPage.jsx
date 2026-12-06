@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { GitBranch, Loader2, Plus, Send, X, CheckCircle2, XCircle, Clock, Ban, UserCog, ArrowRight } from 'lucide-react';
+import { GitBranch, Loader2, Plus, Send, X, CheckCircle2, XCircle, Clock, Ban, UserCog, ArrowRight, Pencil, FolderPlus, Users } from 'lucide-react';
 import client from '../api/client';
 import { useAuth } from '../hooks/useAuth';
 
@@ -14,6 +14,15 @@ import { useAuth } from '../hooks/useAuth';
  * moved report to their new team lead.
  *
  * Admin sees every request here: approve (applied at once) or reject with a reason the Head reads.
+ *
+ * Dec 7, 2026: org creation. Teams are grouped by division; a Head can add a team in their division,
+ * rename it, move a team lead (with their people) to another team, and remove a team, its people
+ * going to another team or directly under the division ("STC goes; its people are RX's"). Admin
+ * edits any team from the same page, applied at once.
+ *
+ * A Head can also start a new division and remove a whole division they head: a team staged here is
+ * already a place to move people to (it is made first when the request is applied), so "remove RX,
+ * make ONC · Main, everyone goes there" is one request and nobody is left without a team.
  */
 const errText = (err, fallback) => err?.response?.data?.error?.message || fallback;
 const fmt = (iso) => (iso ? new Date(iso).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -25,6 +34,26 @@ const STATUS = {
 };
 const sel = 'rounded-md border border-slate-300 bg-white px-2 py-1 text-xs';
 const leadLabel = (m) => (m.user ? m.user.name : m.name);
+const btn = 'inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-ink-secondary hover:bg-surface';
+const isUnit = (c) => !c.team || c.name.toUpperCase() === c.division || (c.division === 'HOS' && c.name.toUpperCase() === 'HOSP');
+const teamPart = (c) => { const m = String(c.name).match(/^(.+?)\s*·\s*(.+)$/); return m ? m[2] : null; };
+
+/** A small "type a name, then stage it" box. */
+const NameBox = ({ placeholder, initial = '', onSave, onClose, extra = null, ready = null }) => {
+  const [v, setV] = useState(initial);
+  // ready: the caller decides (a new division may have no team name).
+  const ok = ready != null ? ready && !/[·|]/.test(v) : v.trim() && !/[·|]/.test(v) && v.trim() !== initial;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {extra}
+      <input autoFocus value={v} onChange={(e) => setV(e.target.value)} maxLength={40} placeholder={placeholder}
+        onKeyDown={(e) => { if (e.key === 'Enter' && ok) onSave(v.trim()); if (e.key === 'Escape') onClose(); }}
+        className="rounded-md border border-slate-300 px-2 py-1 text-xs w-44" />
+      <button type="button" disabled={!ok} onClick={() => onSave(v.trim())} className="rounded-md bg-getmeds-blue px-2 py-1 text-xs font-semibold text-white disabled:opacity-40">Stage</button>
+      <button type="button" onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-ink-primary"><X className="w-4 h-4" /></button>
+    </span>
+  );
+};
 
 const StatusChip = ({ s }) => {
   const x = STATUS[s] || STATUS.pending;
@@ -63,13 +92,27 @@ const RequestCard = ({ r, admin, onCancel, onApprove, onReject, busy }) => {
   );
 };
 
+/** Admin: a new division, with its first team (or just the division's own unit). */
+const DivisionBox = ({ onSave, onClose }) => {
+  const [d, setD] = useState('');
+  const code = d.trim().toUpperCase();
+  return (
+    <NameBox placeholder="First team (blank = direct unit)" onClose={onClose} ready={/^[A-Z0-9&]{1,12}$/.test(code)}
+      onSave={(n) => onSave(code, n)}
+      extra={<input value={d} onChange={(e) => setD(e.target.value)} maxLength={12} placeholder="Code, e.g. ONC" aria-label="Division code"
+        className="rounded-md border border-slate-300 px-2 py-1 text-xs w-28 uppercase" />} />
+  );
+};
+
 const OrgChangesPage = () => {
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ['org-changes-status'], queryFn: () => client.get('/api/org-changes/status').then((r) => r.data.data) });
   const isHead = Boolean(status.data?.is_head);
-  const org = useQuery({ queryKey: ['org-changes-my-org'], queryFn: () => client.get('/api/org-changes/my-org').then((r) => r.data.data), enabled: isHead });
+  const canEdit = Boolean(status.data?.can_edit) || isHead;
+  const org = useQuery({ queryKey: ['org-changes-my-org'], queryFn: () => client.get('/api/org-changes/my-org').then((r) => r.data.data), enabled: canEdit });
+  const [open, setOpen] = useState(null); // which name box is open: 'add:<div>', 'ren:<id>', 'div'
   const list = useQuery({ queryKey: ['org-changes-list'], queryFn: () => client.get('/api/org-changes').then((r) => r.data.data) });
   const refresh = () => ['org-changes-status', 'org-changes-my-org', 'org-changes-list'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
 
@@ -77,10 +120,21 @@ const OrgChangesPage = () => {
   const [staged, setStaged] = useState([]);
   const [note, setNote] = useState('');
   const stage = (op, text) => setStaged((s) => [...s.filter((x) => x.key !== op.key), { ...op, text }]);
+  // A new team, with a ref later changes can point at (made first when the request is applied).
+  const stageTeam = (div, name, text) => {
+    const ref = `new:${Math.random().toString(36).slice(2, 10)}`;
+    stage({ key: `addteam-${div}-${name}`, kind: 'add_team', division: div, name, ref }, text);
+  };
+  // Unstaging a new team also unstages the changes that move people into it.
+  const unstage = (item) => setStaged((x) => x.filter((y) => y.key !== item.key && !(item.ref && [y.to_channel_id, y.move_to_channel_id, y.channel_id].includes(item.ref))));
 
   const submit = useMutation({
     mutationFn: () => client.post('/api/org-changes', { note, changes: staged.map(({ key, text, ...op }) => op) }).then((r) => r.data.data),
-    onSuccess: () => { setStaged([]); setNote(''); refresh(); toast.success('Sent to Admin. Nothing changes until they approve.'); },
+    onSuccess: () => {
+      setStaged([]); setNote(''); refresh();
+      ['sales-structure', 'admin-users'].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+      toast.success(isAdmin ? 'Applied. User Management is updated.' : 'Sent to Admin. Nothing changes until they approve.');
+    },
     onError: (err) => toast.error(errText(err, 'Could not send the request.'), { duration: 9000 })
   });
   const act = (path, okMsg) => useMutation({
@@ -97,6 +151,38 @@ const OrgChangesPage = () => {
   const leadAccounts = org.data?.lead_accounts || [];
   // Every team lead row in the Head's teams (a move can go to any of them, including the head row).
   const allLeads = useMemo(() => teams.flatMap((c) => c.managers.map((m) => ({ ...m, team: c.name }))), [teams]);
+  // Teams by division, in the order they come (User Management's order).
+  const divisions = useMemo(() => {
+    const map = new Map();
+    for (const c of teams) { if (!map.has(c.division)) map.set(c.division, []); map.get(c.division).push(c); }
+    return [...map.entries()].map(([div, list]) => ({ div, teams: list, unit: list.find(isUnit) || null }));
+  }, [teams]);
+  // Where people can go: every team, and the teams staged in this request (marked new).
+  const targets = useMemo(() => [
+    ...teams.map((t) => ({ id: t.id, name: t.name, division: t.division })),
+    ...staged.filter((x) => x.kind === 'add_team').map((x) => ({ id: x.ref, name: x.name ? `${x.division} · ${x.name}` : x.division, division: x.division, isNew: true })),
+  ], [teams, staged]);
+  const tName = (t) => `${t.name}${t.isNew ? ' (new)' : ''}`;
+  const removeDivision = (d, v) => {
+    const to = targets.find((x) => String(x.id) === v);
+    if (!to) return;
+    const people = d.teams.reduce((n, c) => n + c.counts.territories, 0);
+    stage({ key: `rmdiv-${d.div}`, kind: 'remove_division', division: d.div, move_to_channel_id: to.id },
+      `Remove division ${d.div} (${d.teams.map((c) => c.name).join(', ')}); its ${people} ${people === 1 ? 'person' : 'people'} and their team leads move to ${tName(to)}`);
+  };
+  const removeTeam = (c, v) => {
+    const unitOf = divisions.find((d) => d.div === c.division)?.unit;
+    const leads = c.managers.filter((m) => !m.acts_as_head).length;
+    const people = c.counts.territories;
+    const what = `its ${leads} team ${leads === 1 ? 'lead' : 'leads'} and ${people} ${people === 1 ? 'person' : 'people'}`;
+    if (v === 'div') {
+      stage({ key: `rmteam-${c.id}`, kind: 'remove_team', channel_id: c.id, to_division: true },
+        `Remove team ${c.name}; ${what} move directly under ${c.division}${unitOf ? '' : ' (new unit)'}`);
+      return;
+    }
+    const to = targets.find((x) => String(x.id) === v);
+    if (to) stage({ key: `rmteam-${c.id}`, kind: 'remove_team', channel_id: c.id, move_to_channel_id: to.id }, `Remove team ${c.name}; ${what} move to ${tName(to)}`);
+  };
 
   const requests = list.data || [];
   const pending = requests.filter((r) => r.status === 'pending');
@@ -109,9 +195,9 @@ const OrgChangesPage = () => {
       <div>
         <h1 className="text-2xl font-semibold text-ink-primary flex items-center gap-2"><GitBranch className="w-6 h-6 text-getmeds-blue" />Org changes</h1>
         <p className="text-sm text-ink-secondary mt-1 max-w-3xl">
-          {isHead
-            ? 'The teams you head, as set in User Management. Stage the moves you know about and send them to Admin; nothing changes until Admin approves.'
-            : isAdmin ? 'Changes Heads have asked for in their own teams. Approving applies them in User Management at once.'
+          {isAdmin
+            ? 'Changes Heads have asked for in their own teams: approving applies them in User Management at once. Below, every team: changes you stage here are applied when you press Apply.'
+            : isHead ? 'The teams you head, as set in User Management. Add, rename or remove teams and move people; send the changes to Admin. Nothing changes until Admin approves.'
               : 'Only a Head (set as head of a team in User Management) can request org changes.'}
         </p>
       </div>
@@ -127,9 +213,14 @@ const OrgChangesPage = () => {
         </section>
       )}
 
-      {isHead && (
+      {canEdit && (
         <section className="space-y-3">
-          <h2 className="text-sm font-bold uppercase tracking-wide text-ink-secondary">My org</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-wide text-ink-secondary">{isAdmin ? 'Org' : 'My org'}</h2>
+            {(open === 'div'
+              ? <DivisionBox onClose={() => setOpen(null)} onSave={(d, n) => { stageTeam(d, n, n ? `New division ${d} with team ${d} · ${n}` : `New division ${d}`); setOpen(null); }} />
+              : <button type="button" className={btn} onClick={() => setOpen('div')}><FolderPlus className="w-3.5 h-3.5" />New division</button>)}
+          </div>
           {org.isLoading && <p className="text-sm text-ink-secondary flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Loading your teams…</p>}
 
           {staged.length > 0 && (
@@ -139,28 +230,68 @@ const OrgChangesPage = () => {
                 {staged.map((s) => (
                   <li key={s.key} className="flex items-start justify-between gap-2 text-sm">
                     <span>{s.text}</span>
-                    <button type="button" onClick={() => setStaged((x) => x.filter((y) => y.key !== s.key))} aria-label="Remove this change" className="text-slate-400 hover:text-red-600"><X className="w-4 h-4" /></button>
+                    <button type="button" onClick={() => unstage(s)} aria-label="Remove this change" className="text-slate-400 hover:text-red-600"><X className="w-4 h-4" /></button>
                   </li>
                 ))}
               </ul>
               <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} maxLength={1000}
-                placeholder="Why (for Admin), e.g. Rubelyn moves to Claire's team from Monday"
+                placeholder={isAdmin ? 'Note (optional), kept with the change' : "Why (for Admin), e.g. STC joins RX directly from Monday"}
                 className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm" />
               <div className="flex gap-2">
                 <button type="button" disabled={submit.isPending} onClick={() => submit.mutate()}
                   className="inline-flex items-center gap-1.5 rounded-md bg-getmeds-blue px-3.5 py-2 text-sm font-semibold text-white hover:bg-getmeds-blue-hover disabled:opacity-50">
-                  {submit.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Send to Admin for approval
+                  {submit.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} {isAdmin ? 'Apply now' : 'Send to Admin for approval'}
                 </button>
                 <button type="button" onClick={() => setStaged([])} className="rounded-md border border-slate-200 px-3 py-2 text-sm font-semibold text-ink-secondary hover:bg-surface">Clear</button>
               </div>
             </div>
           )}
 
-          {teams.map((c) => (
+          {divisions.map((d) => (
+            <div key={d.div} className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                <p className="text-sm font-bold text-ink-primary">{d.div} <span className="text-xs font-normal text-ink-secondary">· {d.teams.length} {d.teams.length === 1 ? 'team' : 'teams'}</span></p>
+                {open === `add:${d.div}`
+                  ? <NameBox placeholder={`New team in ${d.div}, e.g. Specialty`} onClose={() => setOpen(null)}
+                      onSave={(n) => { stageTeam(d.div, n, `New team ${d.div} · ${n}${isAdmin ? '' : ', headed by you'}`); setOpen(null); }} />
+                  : (
+                    <span className="flex flex-wrap gap-1.5">
+                      <button type="button" className={btn} onClick={() => setOpen(`add:${d.div}`)}><Plus className="w-3.5 h-3.5" />New team in {d.div}</button>
+                      {!d.unit && (
+                        <button type="button" className={btn} title={`A unit for people directly under ${d.div}'s Head, with no team`}
+                          onClick={() => stageTeam(d.div, '', `New unit ${d.div} for people directly under the Head`)}>
+                          <Users className="w-3.5 h-3.5" />Direct unit
+                        </button>
+                      )}
+                      <select className={`${sel} text-red-700`} value="" aria-label={`Remove division ${d.div}`} onChange={(e) => removeDivision(d, e.target.value)}>
+                        <option value="">Remove division…</option>
+                        {targets.filter((x) => x.division !== d.div).map((x) => <option key={x.id} value={x.id}>…everyone goes to {tName(x)}</option>)}
+                      </select>
+                    </span>
+                  )}
+              </div>
+          {d.teams.map((c) => (
             <div key={c.id} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-slate-100">
-                <p className="font-semibold">{c.name} <span className="text-xs font-normal text-ink-secondary">· Head: {c.head_name}</span></p>
-                <span className="inline-flex items-center gap-1.5 text-xs">
+                <p className="font-semibold">{c.name}{isUnit(c) && <span className="ml-1.5 text-[11px] font-normal text-ink-secondary">(directly under the Head)</span>} <span className="text-xs font-normal text-ink-secondary">· Head: {c.head_name} · {c.counts.territories} {c.counts.territories === 1 ? 'person' : 'people'}</span></p>
+                <span className="inline-flex flex-wrap items-center gap-1.5 text-xs">
+                  {teamPart(c) && (open === `ren:${c.id}`
+                    ? <NameBox initial={teamPart(c)} placeholder="Team name" onClose={() => setOpen(null)}
+                        onSave={(n) => { stage({ key: `ren-${c.id}`, kind: 'rename_team', channel_id: c.id, name: n }, `Rename team ${c.name} to ${c.division} · ${n}`); setOpen(null); }} />
+                    : <button type="button" className={btn} onClick={() => setOpen(`ren:${c.id}`)}><Pencil className="w-3 h-3" />Rename</button>)}
+                  {teamPart(c) && divisions.length > 1 && (
+                    <select className={sel} value="" aria-label={`Move ${c.name} to another division`}
+                      onChange={(e) => { const v = e.target.value; if (v) stage({ key: `ren-${c.id}`, kind: 'rename_team', channel_id: c.id, division: v, name: teamPart(c) }, `Move team ${c.name} to ${v} as ${v} · ${teamPart(c)}`); }}>
+                      <option value="">Move to division…</option>
+                      {divisions.filter((x) => x.div !== c.division).map((x) => <option key={x.div} value={x.div}>{x.div}</option>)}
+                    </select>
+                  )}
+                  <select className={`${sel} text-red-700`} value="" aria-label={`Remove team ${c.name}`} onChange={(e) => removeTeam(c, e.target.value)}>
+                    <option value="">Remove team…</option>
+                    {!isUnit(c) && <option value="div">…its people go directly under {c.division}</option>}
+                    {targets.filter((x) => x.id !== c.id).map((x) => <option key={x.id} value={x.id}>…its people go to {tName(x)}</option>)}
+                  </select>
+                  <Plus className="w-3.5 h-3.5 text-getmeds-blue" />
                   <Plus className="w-3.5 h-3.5 text-getmeds-blue" />
                   <select className={sel} value="" aria-label={`Add a team lead to ${c.name}`}
                     onChange={(e) => {
@@ -193,6 +324,16 @@ const OrgChangesPage = () => {
                               <option value="">Change team lead to…</option>
                               {leadAccounts.filter((u) => !m.user || u.id !== m.user.id).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                             </select>
+                            {targets.length > 1 && (
+                              <select className={sel} value="" aria-label={`Move ${m.name} to another team`}
+                                onChange={(e) => {
+                                  const to = targets.find((x) => String(x.id) === e.target.value);
+                                  if (to) stage({ key: `mvlead-${m.id}`, kind: 'move_lead', manager_id: m.id, to_channel_id: to.id }, `Move team lead ${leadLabel(m)} and their ${people} ${people === 1 ? 'person' : 'people'} from ${c.name} to ${tName(to)}`);
+                                }}>
+                                <option value="">Move with their people to…</option>
+                                {targets.filter((x) => x.id !== c.id).map((x) => <option key={x.id} value={x.id}>{tName(x)}</option>)}
+                              </select>
+                            )}
                             <select className={`${sel} text-red-700`} value="" aria-label={`Remove ${m.name}`}
                               onChange={(e) => {
                                 const v = e.target.value;
@@ -237,10 +378,12 @@ const OrgChangesPage = () => {
               </div>
             </div>
           ))}
+            </div>
+          ))}
         </section>
       )}
 
-      {(isHead || decided.length > 0 || (!isAdmin && pending.length > 0)) && (
+      {(canEdit || decided.length > 0 || (!isAdmin && pending.length > 0)) && (
         <section className="space-y-3">
           <h2 className="text-sm font-bold uppercase tracking-wide text-ink-secondary">{isAdmin ? 'Decided' : 'My requests'}</h2>
           {(isAdmin ? decided : requests).length === 0 && <p className="text-sm text-ink-secondary">None yet.</p>}

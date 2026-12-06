@@ -537,6 +537,87 @@ async function deleteManager(id, { moveTo } = {}) {
   return { id, moved };
 }
 
+// ─── Reshaping teams (Dec 7, 2026: org change requests can add, move and remove teams) ─────────
+
+/**
+ * The "head" row of a team: where people sit when they are directly under the Head (no team lead).
+ * Made when missing, named and linked like the team's Head. A team lead row of the Head's own
+ * account in that team is used instead of making a second row for the same person.
+ */
+async function headRow(channelId, actorId) {
+  const c = await db.prepare('SELECT id, head_name, head_user_id FROM sales_channels WHERE id = ?').get(channelId);
+  if (!c) return null;
+  const found = await db.prepare(
+    'SELECT id FROM sales_managers WHERE channel_id = ? AND (acts_as_head = true OR (user_id IS NOT NULL AND user_id = ?) OR LOWER(name) = ?) ORDER BY acts_as_head DESC, id LIMIT 1'
+  ).get(channelId, c.head_user_id || 0, lower(c.head_name));
+  if (found) return found.id;
+  const max = await db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM sales_managers WHERE channel_id = ?').get(channelId);
+  const r = await db.prepare('INSERT INTO sales_managers (channel_id, name, user_id, acts_as_head, sort_order, updated_by) VALUES (?, ?, ?, true, ?, ?)')
+    .run(channelId, c.head_name, c.head_user_id || null, Number(max.m) + 1, actorId);
+  return r.lastInsertRowid;
+}
+
+/**
+ * Moves a team lead row, with everyone under it, to another team. When that team already has a row
+ * for the same person, their people join that row and the old one goes.
+ */
+async function moveManager(managerId, toChannelId, actorId) {
+  const m = await db.prepare('SELECT id, channel_id, name, user_id FROM sales_managers WHERE id = ?').get(managerId);
+  if (!m) return bad('Team lead not found.', 'NOT_FOUND', 404);
+  if (m.channel_id === toChannelId) return { id: m.id };
+  const same = await db.prepare(
+    'SELECT id FROM sales_managers WHERE channel_id = ? AND ((user_id IS NOT NULL AND user_id = ?) OR LOWER(name) = ?) LIMIT 1'
+  ).get(toChannelId, m.user_id || 0, lower(m.name));
+  const now = new Date().toISOString();
+  if (same) {
+    await db.prepare('UPDATE sales_territories SET manager_id = ?, updated_at = ?, updated_by = ? WHERE manager_id = ?').run(same.id, now, actorId, m.id);
+    await db.prepare('DELETE FROM sales_managers WHERE id = ?').run(m.id);
+    return { id: same.id, merged: true };
+  }
+  const max = await db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM sales_managers WHERE channel_id = ?').get(toChannelId);
+  await db.prepare('UPDATE sales_managers SET channel_id = ?, acts_as_head = false, sort_order = ?, updated_at = ?, updated_by = ? WHERE id = ?')
+    .run(toChannelId, Number(max.m) + 1, now, actorId, m.id);
+  return { id: m.id };
+}
+
+/**
+ * Removes a team. Everyone in it goes to `toChannelId` first: its team leads move there with their
+ * people, and the people directly under the removed team's Head go directly under that team's Head.
+ * What only made sense for the removed team goes with it: its order approvers (moved when the
+ * other team does not have them), its own MKTG approval steps (the division's then apply) and its
+ * locked MKTG Department.
+ */
+async function removeChannel(channelId, toChannelId, actorId) {
+  const c = await db.prepare('SELECT id, name FROM sales_channels WHERE id = ?').get(channelId);
+  if (!c) return bad('Team not found.', 'NOT_FOUND', 404);
+  if (!toChannelId || toChannelId === channelId || !(await db.prepare('SELECT id FROM sales_channels WHERE id = ?').get(toChannelId))) {
+    return bad('Choose another team for its people.');
+  }
+  const rows = await db.prepare('SELECT id, acts_as_head FROM sales_managers WHERE channel_id = ? ORDER BY acts_as_head, id').all(channelId);
+  const now = new Date().toISOString();
+  for (const m of rows) {
+    if (m.acts_as_head) {
+      const n = Number((await db.prepare('SELECT COUNT(*) AS n FROM sales_territories WHERE manager_id = ?').get(m.id)).n);
+      if (n) {
+        const to = await headRow(toChannelId, actorId);
+        await db.prepare('UPDATE sales_territories SET manager_id = ?, updated_at = ?, updated_by = ? WHERE manager_id = ?').run(to, now, actorId, m.id);
+      }
+      await db.prepare('DELETE FROM sales_managers WHERE id = ?').run(m.id);
+    } else {
+      const r = await moveManager(m.id, toChannelId, actorId);
+      if (r.error) return r;
+    }
+  }
+  for (const a of await db.prepare('SELECT id, name FROM sales_channel_approvers WHERE channel_id = ?').all(channelId)) {
+    const dup = await db.prepare('SELECT id FROM sales_channel_approvers WHERE channel_id = ? AND LOWER(name) = ?').get(toChannelId, lower(a.name));
+    if (dup) await db.prepare('DELETE FROM sales_channel_approvers WHERE id = ?').run(a.id);
+    else await db.prepare('UPDATE sales_channel_approvers SET channel_id = ? WHERE id = ?').run(toChannelId, a.id);
+  }
+  await db.prepare('DELETE FROM ma_route_steps WHERE department = ?').run(`team:${channelId}`);
+  await db.prepare('DELETE FROM sales_channels WHERE id = ?').run(channelId);
+  return { id: channelId, moved_to: toChannelId, team_leads: rows.filter((m) => !m.acts_as_head).length };
+}
+
 async function saveTerritory(id, body, actorId) {
   const cur = id ? await db.prepare('SELECT * FROM sales_territories WHERE id = ?').get(id) : null;
   if (id && !cur) return bad('Territory not found.', 'NOT_FOUND', 404);
@@ -588,5 +669,6 @@ async function deleteTerritory(id) {
 module.exports = {
   importSeed, getStructure, planTeamLeads, applyTeamLeads,
   saveChannel, saveManager, deleteManager, saveTerritory, deleteTerritory, addApprover, deleteApprover,
+  headRow, moveManager, removeChannel,
   findManagerAccount,
 };
