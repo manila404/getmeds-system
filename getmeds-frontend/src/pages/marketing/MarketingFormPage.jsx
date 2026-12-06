@@ -153,7 +153,8 @@ const MarketingFormPage = () => {
   const [suggestApplied, setSuggestApplied] = useState(false);
   useEffect(() => {
     if (editing || suggestApplied || !opts) return;
-    if (opts.suggested_department) setF((s) => (s.department ? s : { ...s, department: opts.suggested_department }));
+    if (opts.locked_department) setF((s) => ({ ...s, department: opts.locked_department.department }));
+    else if (opts.suggested_department) setF((s) => (s.department ? s : { ...s, department: opts.suggested_department }));
     setSuggestApplied(true);
   }, [editing, suggestApplied, opts]);
 
@@ -235,6 +236,7 @@ const MarketingFormPage = () => {
       const payload = {
         ...f,
         target_attendees: f.target_attendees === '' ? '' : Number(f.target_attendees),
+        ...(opts?.locked_department ? { department: opts.locked_department.department } : {}),
         personnel_in_charge: undefined, // the server fills in the requester
         personnel_included: included,
         target_customers: targets.map((t) => t.customer_id),
@@ -300,11 +302,19 @@ const MarketingFormPage = () => {
 
       <Section title="Requesting personnel & department">
         <div className="grid sm:grid-cols-3 gap-4">
-          <Field title="Department" required>
-            <select required className={input} value={f.department} onChange={set('department')}>
-              <option value="">Choose…</option>
-              {(opts?.departments || []).map((d) => <option key={d} value={d}>{d}</option>)}
-            </select>
+          {/* Dec 6, 2026: a team with its Department set (Marketing approvers → mapping) files under it, locked. */}
+          <Field title="Department" required hint={opts?.locked_department ? `Set for ${opts.locked_department.team} by Admin.` : undefined}>
+            {opts?.locked_department ? (
+              <div className={`${input} bg-slate-50 text-ink-primary flex items-center justify-between`} aria-label="Department (set for your team)">
+                <span>{opts.locked_department.department}</span>
+                <span className="text-[10.5px] font-semibold uppercase tracking-wide text-ink-secondary">Locked</span>
+              </div>
+            ) : (
+              <select required className={input} value={f.department} onChange={set('department')}>
+                <option value="">Choose…</option>
+                {(opts?.departments || []).map((d) => <option key={d} value={d}>{d}</option>)}
+              </select>
+            )}
           </Field>
           <Field title="Area"><input className={input} value={f.area} onChange={set('area')} maxLength={200} /></Field>
           <Field title="Date needed"><input type="date" className={input} value={f.date_needed} onChange={set('date_needed')} /></Field>

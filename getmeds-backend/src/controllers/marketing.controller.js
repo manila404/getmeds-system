@@ -64,6 +64,8 @@ exports.getRoutes = wrap(() => svc.getRoutes());
 exports.setRoute = wrap((req) => svc.setRoute(req.user, body(req).department, body(req).steps));
 // Dec 4, 2026: department → sub-division match, a preview of who approves, and people to preview with.
 exports.setDepartmentMap = wrap((req) => svc.setDepartmentMap(req.user, body(req).department, body(req).sub_division_id));
+// Dec 6, 2026: a team's locked Department (MA mapping settings).
+exports.setTeamDepartment = wrap((req) => svc.setTeamDepartment(req.user, body(req).channel_id, body(req).department));
 exports.previewRoute = wrap((req) => svc.previewRoute(req.query.department, req.query.user_id));
 exports.routePeople = wrap(() => svc.routePeople());
 

@@ -31,6 +31,7 @@ const reroute = (req, res, next) => {
 };
 router.put('/routes', requireRole('admin'), reroute, c.setRoute);
 router.put('/routes/department-map', requireRole('admin'), reroute, c.setDepartmentMap);
+router.put('/routes/team-department', requireRole('admin'), c.setTeamDepartment);
 router.get('/routes/preview', requireRole('admin'), c.previewRoute);
 router.get('/routes/people', requireRole('admin'), c.routePeople);
 

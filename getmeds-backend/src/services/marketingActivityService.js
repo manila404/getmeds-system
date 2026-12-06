@@ -128,9 +128,16 @@ async function formOptions(user) {
   try { if (user) suggested = await chain.suggestedDepartment(user.id, f.departments); } catch (err) {
     console.warn(`[MA] Could not suggest a department: ${err.message}`);
   }
+  // Dec 6, 2026: the requester's team has its Department set: the form shows it locked (Admin excepted).
+  let locked = null;
+  try { if (user && role(user) !== 'admin') locked = await chain.lockedDepartmentFor(user.id); } catch (err) {
+    console.warn(`[MA] Could not read the team's department: ${err.message}`);
+  }
   return {
     departments: f.departments, activity_types: C.ACTIVITY_TYPES, notes_max: C.NOTES_MAX, source: f.source,
-    request_types: C.REQUEST_TYPES, bank_names: C.BANK_NAMES, suggested_department: suggested
+    request_types: C.REQUEST_TYPES, bank_names: C.BANK_NAMES,
+    suggested_department: locked ? locked.department : suggested,
+    locked_department: locked ? { department: locked.department, team: locked.team } : null
   };
 }
 
@@ -860,11 +867,39 @@ async function getRoutes() {
   const f = await journalFields();
   // Dec 4, 2026: the team structure, for the department → sub-division match and the Head step.
   const chans = await chain.channels();
+  // Dec 6, 2026: the org tree for the mapping settings: divisions, their teams, each team's Department.
+  const teamDept = await chain.teamDepartments();
+  const teams = chans.map((c) => ({
+    id: c.id, key: `team:${c.id}`, label: c.team, channel: c.label, division: c.division,
+    head_name: c.head ? c.head.name : c.head_name, head_has_account: Boolean(c.head),
+    department: teamDept.get(c.id) || null
+  }));
+  const divisions = [...new Set(teams.map((t) => t.division))].map((d) => ({ key: `div:${d}`, code: d, name: chain.DIVISION_NAME[d] || d }));
   return {
-    routes, departments: f.departments, default_key: C.DEFAULT_ROUTE,
+    routes, departments: f.departments, default_key: C.DEFAULT_ROUTE, teams, divisions,
     sub_divisions: chans.map((c) => ({ id: c.id, label: c.label, head_name: c.head ? c.head.name : c.head_name, head_has_account: Boolean(c.head) })),
     department_map: await chain.departmentMap(f.departments, chans)
   };
+}
+
+/** Dec 6, 2026: Admin sets (or clears) a team's locked Department. */
+async function setTeamDepartment(user, channelId, department) {
+  const id = Number(channelId);
+  if (!Number.isInteger(id) || !(await db.prepare('SELECT id FROM sales_channels WHERE id = ?').get(id))) {
+    fail(400, 'VALIDATION_ERROR', 'That team is not in User Management.');
+  }
+  if (department === null || department === '' || department === undefined) {
+    await db.prepare('DELETE FROM ma_team_departments WHERE channel_id = ?').run(id);
+  } else {
+    const f = await journalFields();
+    const dept = str(department, 100);
+    if (!f.departments.includes(dept)) fail(400, 'VALIDATION_ERROR', 'Choose a department from the Zoho list.');
+    await db.prepare(
+      `INSERT INTO ma_team_departments (channel_id, department, updated_by, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (channel_id) DO UPDATE SET department = EXCLUDED.department, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`
+    ).run(id, dept, user.id, nowIso());
+  }
+  return getRoutes();
 }
 
 /** Admin: which sub-division a department belongs to ('auto' = match by name, null = none). */
@@ -880,9 +915,11 @@ async function setDepartmentMap(user, department, channelId) {
 /** Admin: who would approve a request from this person for this department, with the reasons. */
 async function previewRoute(department, userId) {
   const f = await journalFields();
-  const dept = department === C.DEFAULT_ROUTE || !department ? f.departments[0] : str(department, 100);
   const u = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(Number(userId));
   if (!u) fail(404, 'NOT_FOUND', 'That person was not found.');
+  // Dec 6, 2026: a department only when a real one is asked for; else the person's team's, else the first.
+  const asked = department && f.departments.includes(department) ? department : null;
+  const dept = await lockedDepartment(u, asked || (await chain.suggestedDepartment(u.id, f.departments)) || f.departments[0]);
   const chans = await chain.channels();
   const place = await chain.placement(u.id, chans);
   let steps = [];
@@ -895,6 +932,7 @@ async function previewRoute(department, userId) {
     department: dept,
     placed_in: place ? { sub_division: place.channel.label, as: place.as } : null,
     level: chain.levelOf(u, place),
+    route_key: steps.route_key || null,
     steps: steps.map((s) => ({ label: s.label, name: s.name, email: s.email, skip: s.skip, source: s.source || null })),
     problem
   };
@@ -911,6 +949,12 @@ async function setRoute(user, department, steps) {
   const dept = str(department, 100);
   if (!dept) fail(400, 'VALIDATION_ERROR', 'Department is required.');
   if (!Array.isArray(steps)) fail(400, 'VALIDATION_ERROR', 'Steps must be a list.');
+  // Dec 6, 2026: steps for a team ('team:<id>') or a division ('div:<code>'); none = use the level above.
+  const team = dept.match(/^team:(\d+)$/);
+  if (team && !(await db.prepare('SELECT id FROM sales_channels WHERE id = ?').get(Number(team[1])))) {
+    fail(400, 'VALIDATION_ERROR', 'That team is not in User Management.');
+  }
+  if (dept === C.DEFAULT_ROUTE && !steps.length) fail(400, 'VALIDATION_ERROR', 'All teams needs at least one approval step.');
   if (steps.length > 8) fail(400, 'VALIDATION_ERROR', 'At most 8 approval steps.');
   const clean = steps.map((s, i) => {
     const kind = ['team_lead', 'head', 'division_approver'].includes(s.kind) ? s.kind : 'fixed';
@@ -937,12 +981,36 @@ async function setRoute(user, department, steps) {
 }
 
 /** The concrete steps for this requester and department: who, and which are skipped and why. */
-async function buildSteps(requester, department) {
-  let route = await db.prepare('SELECT * FROM ma_route_steps WHERE department = ? ORDER BY step_order').all(department);
-  if (!route.length) route = await db.prepare('SELECT * FROM ma_route_steps WHERE department = ? ORDER BY step_order').all(C.DEFAULT_ROUTE);
-  if (!route.length) {
-    fail(400, 'NO_ROUTE', `No approvers are set for ${department}. Ask Admin to set them up under Marketing approvers.`);
+/**
+ * Dec 6, 2026: which approval steps a requester's MKTG uses, by the org tree: their team's own,
+ * else their division's, else the department's own (the older per-department setup), else All teams.
+ * Returns { key, steps }.
+ */
+async function routeFor(place, department) {
+  const keys = [];
+  if (place) keys.push(`team:${place.channel.id}`, `div:${place.channel.division}`);
+  keys.push(department, C.DEFAULT_ROUTE);
+  for (const key of keys) {
+    const steps = await db.prepare('SELECT * FROM ma_route_steps WHERE department = ? ORDER BY step_order').all(key);
+    if (steps.length) return { key, steps };
   }
+  return { key: null, steps: [] };
+}
+
+/**
+ * Dec 6, 2026: the Department an MKTG is filed under. A team with a Department set in Admin's mapping
+ * settings files under it, whatever was picked (the form shows it locked); Admin may file under another.
+ */
+async function lockedDepartment(requester, picked) {
+  if (role(requester) === 'admin') return picked;
+  let locked = null;
+  try { locked = await chain.lockedDepartmentFor(requester.id); } catch (err) {
+    console.warn(`[MA] Could not read the team's department, using the one picked: ${err.message}`);
+  }
+  return locked ? locked.department : picked;
+}
+
+async function buildSteps(requester, department) {
   const seen = new Set([lower(requester.email)]);
   const out = [];
   // Dec 4, 2026: Team Lead and Head come from the team structure (services/maApprovalChain.js).
@@ -959,6 +1027,11 @@ async function buildSteps(requester, department) {
   // Dec 4, 2026: a step limited to some requesters is left out for the others.
   await structure();
   const level = chain.levelOf(requester, place);
+  const picked = await routeFor(place, department);
+  const route = picked.steps;
+  if (!route.length) {
+    fail(400, 'NO_ROUTE', `No approvers are set for ${department}. Ask Admin to set them up under Marketing approvers.`);
+  }
   for (const r of route) {
     if (r.applies_to && !r.applies_to.split(',').includes(level)) continue;
     let name = r.approver_name;
@@ -987,6 +1060,7 @@ async function buildSteps(requester, department) {
     fail(400, 'NO_ROUTE', `No approval step is set for a ${LEVEL_LABEL[level] || level}'s request in ${department}. Ask Admin to check Marketing approvers.`);
   }
   out.level = level;
+  out.route_key = picked.key;
   return out;
 }
 const LEVEL_LABEL = { salesperson: 'MedRep', team_lead: 'Team Lead', head: 'Head', other: 'staff' };
@@ -1181,6 +1255,7 @@ async function create(user, body) {
   const f = await validateForm(body);
   const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(user.id);
   f.personnel_in_charge = requester.name; // Dec 4, 2026: the person in charge is the requester
+  f.department = await lockedDepartment(requester, f.department);
   const steps = await buildSteps(requester, f.department);
 
   const id = await db.transaction(async () => {
@@ -1240,6 +1315,7 @@ async function resubmit(user, id, body) {
   const f = await validateForm(body);
   const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(ma.requester_id);
   f.personnel_in_charge = requester.name;
+  f.department = await lockedDepartment(requester, f.department);
   const steps = await buildSteps(requester, f.department);
   const note = str((body || {}).resubmit_note, 1000) || null;
 
@@ -1992,6 +2068,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute, setTargets,
+  runReminders, rerouteOpen, scheduleReroute, setTargets, setTeamDepartment,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

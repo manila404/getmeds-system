@@ -1712,6 +1712,23 @@ CREATE TABLE IF NOT EXISTS ma_department_channels (
   updated_at TEXT DEFAULT iso_now()
 );
 
+-- Dec 6, 2026: MA mapping settings, by the org tree (Admin > Marketing approvers).
+--   Approval steps (ma_route_steps.department) can now be set for a team ('team:<sales_channels.id>')
+--   or a division ('div:<HOS|RX|B2B…>') as well as for all teams ('*'); a requester's MKTG uses the
+--   closest one: their team, else their division, else a department's own steps (older setup), else '*'.
+--   ma_team_departments: each team's Zoho Department, LOCKED on the MKTG form for the team's members
+--   (Admin can still pick another). Seeded once from the department -> sub-division matches Admin had set.
+CREATE TABLE IF NOT EXISTS ma_team_departments (
+  channel_id INTEGER PRIMARY KEY REFERENCES sales_channels(id) ON DELETE CASCADE,
+  department TEXT NOT NULL,
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT DEFAULT iso_now()
+);
+INSERT INTO ma_team_departments (channel_id, department, updated_by, updated_at)
+  SELECT DISTINCT ON (channel_id) channel_id, department, updated_by, updated_at FROM ma_department_channels
+   WHERE channel_id IS NOT NULL ORDER BY channel_id, updated_at DESC
+ON CONFLICT (channel_id) DO NOTHING;
+
 -- ─── Error log ── Dec 4, 2026 ─────────────────────────────────────────────────
 -- services/errorLogService.js. Any unexpected error (HTTP 500+) is saved here under a short reference
 -- (ERR-XXXXXX). The person on screen sees only a plain message and that reference; Admin reads the real

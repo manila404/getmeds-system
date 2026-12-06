@@ -34,6 +34,26 @@ const db = require('../db/database');
 
 const lower = (s) => String(s || '').trim().toLowerCase();
 const norm = (s) => String(s || '').toUpperCase().replace(/^RX\s*·\s*/, '').replace(/[^A-Z0-9&]/g, '');
+/**
+ * Dec 6, 2026: the division a sub-division ("team") belongs to, as User Management groups them
+ * (components/admin/AccountsByTeam.jsx divisionOf): HOSP / TELESALES -> HOS, "RX · STC" -> RX,
+ * "B2B · CRR" -> B2B, the plain "B2B" channel -> B2B, anything else is its own division.
+ */
+function divisionOf(channelName) {
+  const n = String(channelName || '').trim();
+  if (/^hosp?$/i.test(n)) return { div: 'HOS', sub: 'Field Representatives' };
+  if (/^telesales$/i.test(n)) return { div: 'HOS', sub: 'Telesales' };
+  const m = n.match(/^(.+?)\s*·\s*(.+)$/);
+  if (m) {
+    const div = m[1].trim().toUpperCase() === 'HOSP' ? 'HOS' : m[1].trim().toUpperCase();
+    const sub = m[2].trim();
+    return { div, sub: sub === 'B&B' ? 'BNB' : sub };
+  }
+  if (/^b2b$/i.test(n)) return { div: 'B2B', sub: 'NBD' };
+  return { div: n.toUpperCase(), sub: null };
+}
+const DIVISION_NAME = { HOS: 'Hospital', RX: 'RX Business', B2B: 'Business to Business', BID: 'Bidding', CLIDP: 'CLIDP', MT: 'Modern Trade' };
+
 /** Department names that differ from the sub-division's own name. */
 const ALIASES = {
   MODERNTRADE: 'MT', BIDDING: 'BID', CLIP: 'CLIDP', B2BCRR: 'B2B', B2BNBD: 'B2B', MDTELESALES: 'TELESALES',
@@ -58,7 +78,8 @@ async function channels() {
   return rows.map((c) => {
     const head = person(c.hid ? { id: c.hid, name: c.hname, email: c.hemail, is_active: c.hactive } : null)
       || person(actingHeads.find((m) => m.channel_id === c.id));
-    return { id: c.id, name: c.name, label: channelLabel(c.name), head_name: c.head_name, head };
+    const d = divisionOf(c.name);
+    return { id: c.id, name: c.name, label: channelLabel(c.name), head_name: c.head_name, head, division: d.div, team: d.sub || d.div };
   });
 }
 
@@ -177,16 +198,35 @@ async function headFor(requester, department, place, chans) {
   return { missing: `${m.label}'s head has no Getmeds account.` };
 }
 
-/** The department a person most likely files under: one matched to their own sub-division. */
+/** Dec 6, 2026: every team's locked Department (Admin's mapping settings), as Map(channel_id -> name). */
+async function teamDepartments() {
+  return new Map((await db.prepare('SELECT channel_id, department FROM ma_team_departments').all()).map((r) => [r.channel_id, r.department]));
+}
+
+/**
+ * Dec 6, 2026: the Department a person's MKTGs are filed under, when their team has one set:
+ * { department, team } or null. The form shows it locked; the server files under it.
+ */
+async function lockedDepartmentFor(userId, chans) {
+  const list = chans || await channels();
+  const place = await placement(userId, list);
+  if (!place) return null;
+  const dept = (await teamDepartments()).get(place.channel.id);
+  return dept ? { department: dept, team: place.channel.label, channel_id: place.channel.id } : null;
+}
+
+/** The department a person most likely files under: their team's set one, else one matched to their sub-division. */
 async function suggestedDepartment(userId, departments) {
   const chans = await channels();
   const place = await placement(userId, chans);
   if (!place) return null;
+  const set = (await teamDepartments()).get(place.channel.id);
+  if (set && departments.includes(set)) return set;
   const map = await departmentMap(departments, chans);
   return departments.find((d) => map[d].channel_id === place.channel.id) || null;
 }
 
 module.exports = {
   LEVELS, channels, placement, levelOf, departmentMap, setDepartmentChannel, teamLeadFor, headFor, divisionApproverFor,
-  suggestedDepartment, channelLabel
+  suggestedDepartment, channelLabel, divisionOf, DIVISION_NAME, teamDepartments, lockedDepartmentFor
 };

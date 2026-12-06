@@ -28,6 +28,7 @@ const LEVEL_NAME = Object.fromEntries(LEVELS);
 const DEFAULT = '*';
 const input = 'w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-getmeds-blue';
 const blank = () => ({ kind: 'fixed', label: 'Final approval', approver_name: '', approver_email: '', applies_to: [] });
+const KIND_NAME = { team_lead: "requester's Team Lead", head: "requester's Head", division_approver: 'division approver' };
 const KIND_HINT = {
   team_lead: "Filled in per requester: their Team Lead (account setting, else the Team Lead over their territory). Skipped when they have none.",
   head: "Filled in per requester: the Head of their sub-division in User Management, or of this department's sub-division. Skipped when the requester is the Head.",
@@ -45,30 +46,55 @@ const MarketingApproversPage = () => {
     queryFn: () => client.get('/api/marketing/routes/people').then((r) => r.data?.data || []),
     staleTime: 5 * 60_000
   });
-  const [dept, setDept] = useState(DEFAULT);
+  // Dec 6, 2026: the selected place in the org tree: '*' (All teams), 'div:<code>' or 'team:<id>'.
+  const [node, setNode] = useState(DEFAULT);
   const [steps, setSteps] = useState([]);
+  const [editingOwn, setEditingOwn] = useState(false);
   const [previewUser, setPreviewUser] = useState('');
 
-  const saved = useMemo(() => (data?.routes?.[dept] || []).map((s) => ({
+  const routes = data?.routes || {};
+  const teams = data?.teams || [];
+  const divisions = data?.divisions || [];
+  const has = (k) => (routes[k] || []).length > 0;
+  const teamOf = (k) => teams.find((t) => t.key === k);
+  const divOf = (k) => divisions.find((d) => d.key === k);
+  const nodeName = (k) => {
+    if (!k || k === DEFAULT) return 'All teams';
+    if (k.startsWith('team:')) { const t = teamOf(k); return t ? `${t.division} · ${t.label}` : 'a team'; }
+    if (k.startsWith('div:')) { const d = divOf(k); return d ? `${d.code} (${d.name})` : k.slice(4); }
+    return `${k} (department)`;
+  };
+  // The level a node falls back to when it has no steps of its own.
+  const parentOf = (k) => {
+    if (k.startsWith('team:')) { const t = teamOf(k); const dk = t ? `div:${t.division}` : null; return dk && has(dk) ? dk : DEFAULT; }
+    if (k.startsWith('div:')) return DEFAULT;
+    return null;
+  };
+  const own = has(node);
+  const effectiveKey = own ? node : parentOf(node);
+
+  const saved = useMemo(() => (routes[node] || []).map((s) => ({
     kind: s.kind, label: s.label, approver_name: s.approver_name || '', approver_email: s.approver_email || '',
     applies_to: s.applies_to || []
-  })), [data, dept]);
-  useEffect(() => { setSteps(saved); }, [saved]);
+  })), [routes, node]);
+  useEffect(() => { setSteps(saved); setEditingOwn(false); }, [saved]);
+  const showEditor = node === DEFAULT || own || editingOwn;
   const dirty = JSON.stringify(steps) !== JSON.stringify(saved);
 
+  const done = (msg) => (d) => { qc.setQueryData(['marketing-routes'], d); qc.invalidateQueries({ queryKey: ['marketing-route-preview'] }); toast.success(msg); };
   const save = useMutation({
-    mutationFn: () => client.put('/api/marketing/routes', { department: dept, steps }).then((r) => r.data?.data),
-    onSuccess: (d) => { qc.setQueryData(['marketing-routes'], d); qc.invalidateQueries({ queryKey: ['marketing-route-preview'] }); toast.success('Saved. New requests use these approvers.'); },
+    mutationFn: (list) => client.put('/api/marketing/routes', { department: node, steps: list ?? steps }).then((r) => r.data?.data),
+    onSuccess: done('Saved. New requests use these approvers; ones still waiting are updated too.'),
     onError: (err) => toast.error(errText(err, 'Could not save.'), { duration: 8000 })
   });
-  const remap = useMutation({
-    mutationFn: (subId) => client.put('/api/marketing/routes/department-map', { department: dept, sub_division_id: subId }).then((r) => r.data?.data),
-    onSuccess: (d) => { qc.setQueryData(['marketing-routes'], d); qc.invalidateQueries({ queryKey: ['marketing-route-preview'] }); toast.success('Sub-division match saved.'); },
-    onError: (err) => toast.error(errText(err, 'Could not save the match.'))
+  const setDept = useMutation({
+    mutationFn: ({ team, department }) => client.put('/api/marketing/routes/team-department', { channel_id: team.id, department: department || null }).then((r) => r.data?.data),
+    onSuccess: done('Department saved.'),
+    onError: (err) => toast.error(errText(err, 'Could not save the department.'))
   });
   const preview = useQuery({
-    queryKey: ['marketing-route-preview', dept, previewUser],
-    queryFn: () => client.get('/api/marketing/routes/preview', { params: { department: dept, user_id: previewUser } }).then((r) => r.data?.data),
+    queryKey: ['marketing-route-preview', previewUser],
+    queryFn: () => client.get('/api/marketing/routes/preview', { params: { user_id: previewUser } }).then((r) => r.data?.data),
     enabled: Boolean(previewUser)
   });
 
@@ -85,10 +111,6 @@ const MarketingApproversPage = () => {
     return { ...x, applies_to: next.length === all.length || next.length === 0 ? [] : all.filter((l) => next.includes(l)) };
   }));
   const move = (i, d) => setSteps((s) => { const n = [...s]; const t = n[i + d]; if (!t) return s; n[i + d] = n[i]; n[i] = t; return n; });
-  const has = (d) => (data.routes[d] || []).length > 0;
-  const map = data.department_map || {};
-  const subs = data.sub_divisions || [];
-  const cur = dept === DEFAULT ? null : map[dept];
 
   const autofill = () => {
     const fixed = steps.filter((s) => s.kind === 'fixed').map((s) => ({ ...s, applies_to: [] }));
@@ -101,69 +123,92 @@ const MarketingApproversPage = () => {
     ]);
     toast.success('Filled in from the team structure. Remove any step you do not want, then Save.');
   };
+  const startOwn = () => {
+    setSteps((routes[effectiveKey] || []).map((s) => ({ kind: s.kind, label: s.label, approver_name: s.approver_name || '', approver_email: s.approver_email || '', applies_to: s.applies_to || [] })));
+    setEditingOwn(true);
+  };
+  const stepLine = (s) => `${s.label}: ${s.kind === 'fixed' ? `${s.approver_name} (${s.approver_email})` : KIND_NAME[s.kind]}${s.applies_to && s.applies_to.length ? ` · only when filed by ${s.applies_to.map((l) => LEVEL_NAME[l]).join(', ')}` : ''}`;
+
+  // Teams shown in the department table: all for All teams, the division's for a division, the one for a team.
+  const scopeTeams = node === DEFAULT ? teams : node.startsWith('div:') ? teams.filter((t) => `div:${t.division}` === node) : teams.filter((t) => t.key === node);
+  const legacy = Object.keys(routes).filter((k) => k !== DEFAULT && !k.startsWith('div:') && !k.startsWith('team:') && has(k));
+
+  const TreeButton = ({ k, label, sub, depth }) => {
+    const on = node === k;
+    const mine = has(k);
+    return (
+      <button type="button" onClick={() => setNode(k)}
+        className={`w-full text-left rounded-md py-1.5 pr-2.5 text-sm ${on ? 'bg-getmeds-blue text-white' : 'hover:bg-slate-50'}`}
+        style={{ paddingLeft: 10 + depth * 14 }}>
+        <span className="flex items-center justify-between gap-2">
+          <span className={`min-w-0 truncate ${depth < 2 ? 'font-semibold' : ''}`}>{label}</span>
+          {mine ? <span className={`shrink-0 text-[10px] ${on ? 'text-white' : 'text-emerald-700'}`}>{routes[k].length} steps</span>
+            : k !== DEFAULT && <span className={`shrink-0 text-[10px] ${on ? 'text-white/80' : 'text-slate-400'}`}>inherits</span>}
+        </span>
+        {sub && <span className={`block text-[10px] truncate ${on ? 'text-white/80' : 'text-ink-secondary'}`}>{sub}</span>}
+      </button>
+    );
+  };
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-6">
-      <h1 className="text-2xl font-semibold text-ink-primary">Marketing approvers</h1>
+      <h1 className="text-2xl font-semibold text-ink-primary">Marketing approvers · mapping</h1>
       <p className="text-sm text-ink-secondary mt-1 max-w-3xl">
-        Who approves a Marketing Activity, in order, before it goes to Finance. Team Lead and Head are filled in for each requester from
-        User Management; add a set person for the final approval. Give a department its own route only where it differs (for example,
-        Modern Trade's final approval by Ma'am Mhalou). The requester's own step and repeats are skipped automatically.
+        Set up Marketing Activities by the org tree in User Management. <b>Approvals</b>: All teams is the default; a division or a team
+        can have its own steps, and anything without its own uses the level above. <b>Department</b>: each team's Zoho Department, locked
+        on the MKTG form for its members. A change here also updates MKTGs still waiting for approval.
       </p>
 
       <div className="mt-5 grid md:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 bg-white p-2 md:col-span-1 max-h-[75vh] overflow-y-auto">
-          {[DEFAULT, ...data.departments].map((d) => {
-            const m = d === DEFAULT ? null : map[d];
-            const on = dept === d;
-            return (
-              <button key={d} type="button" onClick={() => setDept(d)}
-                className={`w-full text-left rounded-md px-2.5 py-1.5 text-sm ${on ? 'bg-getmeds-blue text-white' : 'hover:bg-slate-50'}`}>
-                <span className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate">{d === DEFAULT ? 'All departments' : d}</span>
-                  {has(d) ? <span className={`shrink-0 text-[10px] ${on ? 'text-white' : 'text-emerald-700'}`}>{data.routes[d].length} steps</span>
-                    : d !== DEFAULT && <span className={`shrink-0 text-[10px] ${on ? 'text-white/80' : 'text-slate-400'}`}>uses All</span>}
-                </span>
-                {m && (
-                  <span className={`block text-[10px] truncate ${on ? 'text-white/80' : 'text-ink-secondary'}`}>
-                    {m.label ? `${m.label}${m.head_name ? ` · ${m.head_name}` : ''}` : 'No sub-division'}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+          <TreeButton k={DEFAULT} label="All teams (default)" depth={0} />
+          {divisions.map((d) => (
+            <div key={d.key} className="mt-1">
+              <TreeButton k={d.key} label={`${d.code} · ${d.name}`} depth={1} />
+              {teams.filter((t) => t.division === d.code).map((t) => (
+                <TreeButton key={t.key} k={t.key} label={t.label} depth={2}
+                  sub={t.department ? `Dept: ${t.department}` : 'No department set'} />
+              ))}
+            </div>
+          ))}
         </div>
 
         <div className="md:col-span-3 space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-sm font-semibold">{dept === DEFAULT ? 'All departments (default)' : dept}</h2>
-                {dept !== DEFAULT && !steps.length && <p className="text-xs text-ink-secondary mt-1">No route of its own: requests for {dept} use "All departments". Add steps to give it its own.</p>}
+                <p className="text-[11px] font-bold uppercase tracking-wide text-ink-secondary">1 · Approvals</p>
+                <h2 className="text-sm font-semibold">{nodeName(node)}</h2>
               </div>
-              <button type="button" onClick={autofill}
-                className="inline-flex items-center gap-1.5 rounded-md border border-getmeds-blue/40 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-getmeds-blue hover:bg-sky-100">
-                <Wand2 size={14} /> Auto-fill from team structure
-              </button>
+              {showEditor && (
+                <button type="button" onClick={autofill}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-getmeds-blue/40 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-getmeds-blue hover:bg-sky-100">
+                  <Wand2 size={14} /> Auto-fill from team structure
+                </button>
+              )}
             </div>
 
-            {cur && (
-              <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                <GitBranch className="h-4 w-4 text-ink-secondary" />
-                <span className="text-xs font-semibold text-ink-primary">Sub-division</span>
-                <select className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs" disabled={remap.isPending}
-                  value={cur.auto ? 'auto' : cur.channel_id == null ? 'none' : String(cur.channel_id)}
-                  onChange={(e) => remap.mutate(e.target.value === 'auto' ? 'auto' : e.target.value === 'none' ? null : Number(e.target.value))}>
-                  <option value="auto">Automatic{cur.auto ? `: ${cur.label || 'no match'}` : ''}</option>
-                  {subs.map((s) => <option key={s.id} value={String(s.id)}>{s.label}{s.head_name ? ` (Head: ${s.head_name})` : ''}</option>)}
-                  <option value="none">No sub-division</option>
-                </select>
-                <span className="text-[11px] text-ink-secondary">
-                  Used for the Head step when the requester is not in the team structure, and to start a MedRep's form on this department.
-                </span>
+            {!showEditor ? (
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="text-xs text-ink-secondary">No approvals of its own: uses <span className="font-semibold text-ink-primary">{nodeName(effectiveKey)}</span>.</p>
+                <ol className="mt-2 space-y-1 text-sm list-decimal pl-5">
+                  {(routes[effectiveKey] || []).map((s, i) => <li key={i}>{stepLine(s)}</li>)}
+                </ol>
+                <button type="button" onClick={startOwn} className="mt-3 inline-flex items-center gap-1 text-xs font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
+                  <Plus size={14} /> Set approvals just for {nodeName(node)}
+                </button>
               </div>
-            )}
-
+            ) : (<>
+              {node !== DEFAULT && (
+                <p className="mt-2 text-xs text-ink-secondary">
+                  {own ? `Its own approvals, used instead of ${nodeName(parentOf(node))}.` : `New approvals just for this; until saved it uses ${nodeName(parentOf(node))}.`}
+                  {own && (
+                    <button type="button" disabled={save.isPending} onClick={() => save.mutate([])} className="ml-2 font-semibold text-red-700 hover:text-red-800">
+                      Remove, use {nodeName(parentOf(node))} instead
+                    </button>
+                  )}
+                </p>
+              )}
             <div className="mt-3 space-y-3">
               {steps.map((s, i) => (
                 <div key={i} className={`rounded-lg border p-3 ${s.kind === 'fixed' ? 'border-slate-200' : 'border-sky-200 bg-sky-50/40'}`}>
@@ -220,13 +265,53 @@ const MarketingApproversPage = () => {
                 </button>
               </span>
             </div>
+            </>)}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5">
+            <p className="text-[11px] font-bold uppercase tracking-wide text-ink-secondary">2 · Department (locked for the team)</p>
+            <p className="mt-1 text-xs text-ink-secondary">
+              The Zoho Department a team's MKTGs are filed under. Its members see it locked on the form; Admin can still choose another.
+              A team without one picks it on the form.
+            </p>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-sm min-w-[520px]">
+                <thead>
+                  <tr className="text-left text-[11px] uppercase tracking-wide text-ink-secondary border-b border-slate-200">
+                    <th className="py-1.5 pr-2">Team</th><th className="py-1.5 pr-2">Head</th><th className="py-1.5 pr-2">Approvals from</th><th className="py-1.5">Department</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {scopeTeams.map((t) => (
+                    <tr key={t.key}>
+                      <td className="py-1.5 pr-2"><span className="font-semibold">{t.label}</span> <span className="text-[11px] text-ink-secondary">{t.division}</span></td>
+                      <td className="py-1.5 pr-2 text-ink-secondary">{t.head_name || '—'}</td>
+                      <td className="py-1.5 pr-2 text-ink-secondary">{nodeName(has(t.key) ? t.key : parentOf(t.key))}</td>
+                      <td className="py-1.5">
+                        <select className="rounded-md border border-slate-300 px-2 py-1 text-sm min-w-[11rem]" disabled={setDept.isPending}
+                          value={t.department || ''} onChange={(e) => setDept.mutate({ team: t, department: e.target.value })}>
+                          <option value="">Not set (picked on the form)</option>
+                          {(data.departments || []).map((d) => <option key={d} value={d}>{d}</option>)}
+                          {t.department && !(data.departments || []).includes(t.department) && <option value={t.department}>{t.department} (not in Zoho any more)</option>}
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {legacy.length > 0 && (
+              <p className="mt-3 text-[11px] text-amber-800">
+                Older per-department approvals still apply to {legacy.join(', ')} (after a team's or division's own, before All teams).
+              </p>
+            )}
           </div>
 
           <div className="rounded-xl border border-slate-200 bg-white p-5">
             <div className="flex flex-wrap items-center gap-2">
               <Eye className="h-4 w-4 text-ink-secondary" />
               <h3 className="text-sm font-semibold">Preview</h3>
-              <span className="text-xs text-ink-secondary">who would approve a {dept === DEFAULT ? '' : `${dept} `}request filed by</span>
+              <span className="text-xs text-ink-secondary">who would approve a request filed by</span>
               <select className="rounded-md border border-slate-300 px-2 py-1 text-xs min-w-[14rem]" value={previewUser} onChange={(e) => setPreviewUser(e.target.value)}>
                 <option value="">Choose a person…</option>
                 {people.map((p) => <option key={p.id} value={p.id}>{p.name} ({String(p.role).replace('_', ' ')})</option>)}
@@ -241,6 +326,8 @@ const MarketingApproversPage = () => {
                   {preview.data.placed_in
                     ? `${preview.data.requester.name} is in ${preview.data.placed_in.sub_division} (${preview.data.placed_in.as.replace('_', ' ')}).`
                     : `${preview.data.requester.name} is not in the team structure; the Head comes from ${preview.data.department}'s sub-division.`}
+                  {' '}Department <span className="font-semibold text-ink-primary">{preview.data.department}</span>; approvals from{' '}
+                  <span className="font-semibold text-ink-primary">{nodeName(preview.data.route_key)}</span>.
                 </p>
                 {preview.data.problem && <p className="mt-2 text-xs text-red-700">{preview.data.problem}</p>}
                 <ol className="mt-2 space-y-1.5">

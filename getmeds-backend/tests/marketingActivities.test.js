@@ -983,4 +983,44 @@ describe('Marketing Activities', () => {
       await db.prepare('DELETE FROM customers WHERE id IN (?, ?)').run(c1, c2);
     }
   });
+
+  // Dec 6, 2026: mapping settings by the org tree: team steps, else division, else All teams; and the
+  // team's Department is locked on filing (Admin excepted).
+  it('uses the team\u2019s own approvers, else its division\u2019s, and files under the team\u2019s locked Department', async () => {
+    const ch = (await db.prepare("INSERT INTO sales_channels (name, head_name, sort_order) VALUES ('RX · MAPTEST', 'Javed', 99)").run()).lastInsertRowid;
+    const tlU = (await db.prepare(
+      "INSERT INTO users (name, email, password_hash, role, approval_status) VALUES ('Map Test Lead', 'maptest.tl@getmeds.ph', 'x', 'team_lead', 'approved')"
+    ).run()).lastInsertRowid;
+    await db.prepare("INSERT INTO sales_managers (channel_id, name, user_id, acts_as_head, sort_order) VALUES (?, 'Map Test Lead', ?, false, 1)").run(ch, tlU);
+    const lead = { id: tlU, role: 'team_lead', email: 'maptest.tl@getmeds.ph', name: 'Map Test Lead' };
+    const adminUser = { id: (await db.prepare("SELECT id FROM users WHERE email = 'admin@getmeds.ph'").get()).id, role: 'admin', email: 'admin@getmeds.ph', name: 'Admin' };
+    const stepsOfMa = async (id) => (await db.prepare('SELECT label, approver_email FROM ma_approval_steps WHERE ma_id = ? ORDER BY step_order').all(id));
+    try {
+      await svc.setRoute(adminUser, `team:${ch}`, [{ kind: 'fixed', label: 'Team final', approver_name: 'Team Boss', approver_email: 'teamboss@example.com' }]);
+      await svc.setRoute(adminUser, 'div:RX', [{ kind: 'fixed', label: 'RX final', approver_name: 'RX Boss', approver_email: 'rxboss@example.com' }]);
+      const a = await svc.create(lead, FORM);
+      expect((await stepsOfMa(a.ma.id)).map((x) => x.label)).toEqual(['Team final']);
+
+      await svc.setRoute(adminUser, `team:${ch}`, []); // the team uses its division's again
+      const b = await svc.create(lead, FORM);
+      expect((await stepsOfMa(b.ma.id)).map((x) => x.label)).toEqual(['RX final']);
+
+      // Locked Department: the team's, whatever was picked; Admin may pick another.
+      await svc.setTeamDepartment(adminUser, ch, 'MSA');
+      expect((await svc.formOptions(lead)).locked_department).toEqual({ department: 'MSA', team: 'MAPTEST' });
+      const c = await svc.create(lead, { ...FORM, department: 'MD TELESALES' });
+      expect(c.ma.department).toBe('MSA');
+      expect((await svc.formOptions(adminUser)).locked_department).toBeNull();
+      await expect(svc.setTeamDepartment(adminUser, ch, 'Not a department')).rejects.toThrow(/department/i);
+      const r = await svc.getRoutes();
+      expect(r.teams.find((x) => x.id === ch)).toMatchObject({ division: 'RX', label: 'MAPTEST', department: 'MSA' });
+    } finally {
+      await db.prepare("DELETE FROM ma_route_steps WHERE department IN (?, 'div:RX')").run(`team:${ch}`);
+      await db.prepare('DELETE FROM ma_requests WHERE requester_id = ?').run(tlU);
+      await db.prepare('DELETE FROM sales_managers WHERE channel_id = ?').run(ch);
+      await db.prepare('DELETE FROM sales_channels WHERE id = ?').run(ch);
+      await db.prepare('DELETE FROM notifications WHERE recipient_id = ?').run(tlU);
+      await db.prepare('DELETE FROM users WHERE id = ?').run(tlU);
+    }
+  });
 });
