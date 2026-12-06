@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useDebug } from '../../context/DebugContext';
-import { LayoutDashboard, PlusCircle, ClipboardList, CreditCard, History, Truck, MapPin, AlertTriangle, ClipboardCheck, Users, UserCog, Package, X, FlaskConical, BarChart3, Layers, Zap, PanelLeftClose, PanelLeftOpen, UserCheck, CloudOff, ChevronDown, Clock, Pill, Megaphone, Banknote, Target, Presentation, ListChecks, Bug } from 'lucide-react';
+import { LayoutDashboard, PlusCircle, ClipboardList, CreditCard, History, Truck, MapPin, AlertTriangle, ClipboardCheck, Users, UserCog, Package, X, FlaskConical, BarChart3, Layers, Zap, PanelLeftClose, PanelLeftOpen, UserCheck, CloudOff, ChevronDown, Clock, Pill, Megaphone, Banknote, Target, Presentation, ListChecks, Bug, GitBranch } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import client from '../../api/client';
 import getmedsLogo from '../../assets/GETMEDS PHILIPPINES LOGO.png';
 import { FINANCE_STAGES } from '../../constants/financeStages';
 import { useUnseenAnnouncementsCount } from '../stock/StockAnnouncements';
@@ -33,6 +35,14 @@ const Sidebar = ({ isOpen = false, onClose, isCollapsed = false, onToggleCollaps
   // Oct 5, 2026: the KPI page's menu item shows only while the page is switched on
   // (GETMEDS_KPI_PAGE) — see hooks/useKpiStatus.js.
   const kpi = useKpiStatus(roleForAnnouncements, user?.id);
+  // Dec 6, 2026: is this account a Head (My org), and org change requests waiting on Admin.
+  const { data: orgStatus } = useQuery({
+    queryKey: ['org-changes-status', user?.id],
+    queryFn: () => client.get('/api/org-changes/status').then((r) => r.data.data),
+    enabled: Boolean(user),
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000
+  });
 
   if (!user) return null;
 
@@ -373,6 +383,14 @@ const Sidebar = ({ isOpen = false, onClose, isCollapsed = false, onToggleCollaps
     if (ops) ops.links.push(maLink);
     const adminGroup = navGroups.find((g) => g.key === 'administration');
     if (adminGroup) adminGroup.links.push({ to: '/admin/marketing-approvers', icon: <ListChecks size={19} />, label: 'Marketing approvers' });
+  }
+
+  // Dec 6, 2026: org changes. A Head (set as head of a team in User Management) gets "My org" to
+  // request changes in their teams; Admin gets the review queue, with how many wait.
+  if (orgStatus?.is_head && role !== 'admin') mainLinks.push({ to: '/org-changes', icon: <GitBranch size={19} />, label: 'My org' });
+  if (role === 'admin') {
+    const adminGroup = navGroups.find((g) => g.key === 'administration');
+    if (adminGroup) adminGroup.links.push({ to: '/org-changes', icon: <GitBranch size={19} />, label: 'Org change requests', badge: orgStatus?.pending || 0 });
   }
 
   const primaryLink = mainLinks.find((l) => l.primaryAction);

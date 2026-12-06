@@ -138,6 +138,8 @@ app.use('/api/management', managementRoutes);
 app.use('/api/notifications', notificationsRoutes);
 // Dec 4, 2026: the Error log (Admin) — the real problem behind each ERR-XXXXXX reference users are shown.
 app.use('/api/admin/error-logs', require('./routes/errorLogs.routes'));
+// Dec 6, 2026: org change requests from Heads, approved by Admin (services/orgChangeService.js).
+app.use('/api/org-changes', require('./routes/orgChanges.routes'));
 app.use('/api/admin', adminRoutes);
 app.use('/api/inventory', inventoryRoutes);
 app.use('/api/webhooks', webhookRoutes);

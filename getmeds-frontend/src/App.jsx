@@ -46,6 +46,8 @@ import MaApprovalPage from './pages/marketing/MaApprovalPage';
 import MarketingApproversPage from './pages/admin/MarketingApproversPage';
 // Dec 4, 2026: the Error log — the real problem behind each ERR-XXXXXX reference users are shown.
 import ErrorLogPage from './pages/admin/ErrorLogPage';
+// Dec 6, 2026: org change requests: Heads propose, Admin approves.
+import OrgChangesPage from './pages/OrgChangesPage';
 import TestModePage from './pages/TestModePage';
 import ProfilePage from './pages/ProfilePage';
 import SessionLoading from './components/ui/SessionLoading';
@@ -379,6 +381,7 @@ function App() {
 
           {/* Admin Routes */}
           <Route path="/admin/error-log" element={<ProtectedRoute allowedRoles={['admin']}><ErrorLogPage /></ProtectedRoute>} />
+          <Route path="/org-changes" element={<ProtectedRoute><OrgChangesPage /></ProtectedRoute>} />
           <Route
             path="/admin/users"
             element={
