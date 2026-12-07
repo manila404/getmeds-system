@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { X, Building2, Stethoscope, User, Truck, Tag, AlertTriangle, Divide } from 'lucide-react';
+import { X, Building2, Stethoscope, User, Truck, Tag, AlertTriangle, Divide, ChevronDown } from 'lucide-react';
 import client from '../../api/client';
 import CustomerAutocomplete from '../../components/orders/CustomerAutocomplete';
 import { peso } from './maShared';
@@ -193,6 +193,45 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate 
   );
 };
 
+/**
+ * Dec 7, 2026: the invoices (and credit notes) tied to this client's cycle, each with its Reference#
+ * (SO / GM order) and the GM order in Getmeds when it was made here. A voided one no longer counts.
+ */
+const TiedDocs = ({ docs }) => {
+  const [open, setOpen] = useState(false);
+  if (!docs?.length) return null;
+  const invoices = docs.filter((d) => d.type === 'invoice').length;
+  return (
+    <div className="mt-1.5">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1 text-[11px] font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
+        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+        {open ? 'Hide' : 'Show'} the {invoices} invoice{invoices === 1 ? '' : 's'}{docs.length > invoices ? ` and ${docs.length - invoices} credit note${docs.length - invoices === 1 ? '' : 's'}` : ''} tied to this MKTG
+      </button>
+      {open && (
+        <div className="mt-1 overflow-x-auto">
+          <table className="min-w-full text-[11.5px]">
+            <thead className="text-left text-ink-secondary">
+              <tr><th className="pr-3 py-1 font-semibold">Document</th><th className="pr-3 py-1 font-semibold">Reference#</th><th className="pr-3 py-1 font-semibold">GM order</th><th className="pr-3 py-1 font-semibold">Date</th><th className="pr-3 py-1 font-semibold">Salesperson</th><th className="py-1 font-semibold text-right">Amount</th></tr>
+            </thead>
+            <tbody>
+              {docs.map((d, i) => (
+                <tr key={`${d.type}-${d.number || i}`} className={d.counted ? '' : 'text-slate-400 line-through'} title={d.counted ? undefined : 'Voided or deleted in Zoho: not counted'}>
+                  <td className="pr-3 py-0.5 whitespace-nowrap">{d.type === 'credit_note' ? 'CN ' : ''}{d.number || '—'}</td>
+                  <td className="pr-3 py-0.5 whitespace-nowrap">{d.reference || '—'}</td>
+                  <td className="pr-3 py-0.5 whitespace-nowrap">{d.order_id ? <Link to={`/orders/${d.order_id}`} className="text-getmeds-blue hover:underline">{d.getmeds_order_id}</Link> : '—'}</td>
+                  <td className="pr-3 py-0.5 whitespace-nowrap">{fmtDate(d.date)}</td>
+                  <td className="pr-3 py-0.5 whitespace-nowrap">{d.salesperson || '—'}</td>
+                  <td className="py-0.5 text-right tabular-nums whitespace-nowrap">{d.type === 'credit_note' ? '−' : ''}{peso(d.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+};
+
 /** Each tagged client against its own target (detail page). `data`: { rows, summary } from the server. */
 export const TargetProgress = ({ data }) => {
   const rows = data?.rows || [];
@@ -202,7 +241,7 @@ export const TargetProgress = ({ data }) => {
     <div className="space-y-2">
       {s && (
         <p className="text-xs text-ink-secondary">
-          {s.released_on ? <>Counting each client&apos;s Zoho invoices (less credit notes, VAT included) from the release on {fmtDate(s.released_on)} to its commitment date. </> : <>Tracking starts when Finance releases the fund. </>}
+          {s.released_on ? <>Each client&apos;s Zoho invoices from the release on {fmtDate(s.released_on)} to its commitment date are tied to this MKTG by their Reference# until its target is reached (less credit notes, VAT included). </> : <>Tracking starts when Finance releases the fund. </>}
           <span className="font-semibold text-ink-primary">{s.reached} of {s.clients} reached</span>
           {s.missed > 0 && <span className="text-red-700 font-semibold"> · {s.missed} missed</span>}
           {s.released_on && <> · {peso(s.counted_total)} of {peso(s.target_total)} counted (each client up to its own target)</>}
@@ -237,6 +276,7 @@ export const TargetProgress = ({ data }) => {
                   <div className={`h-full ${r.status === 'reached' ? 'bg-emerald-500' : r.status === 'missed' ? 'bg-red-400' : 'bg-getmeds-blue'}`} style={{ width: `${pct}%` }} />
                 </div>
               )}
+              <TiedDocs docs={r.docs} />
             </div>
           );
         })}

@@ -51,8 +51,10 @@ const ClientTargetsPage = () => {
       <h1 className="text-2xl font-semibold text-ink-primary mt-1">Client targets</h1>
       <p className="text-sm text-ink-secondary mt-1 max-w-3xl">
         Each tagged client against the amount and commitment date its MedRep committed to. Sales are the client&apos;s Zoho invoices,
-        less credit notes (VAT included), from the day Finance released the fund to the commitment date. A client counts only up to its
-        own target, so one big buyer doesn&apos;t cover the others. A client is ready for another fund once it reaches its target.
+        less credit notes (VAT included), from the day Finance released the fund to the commitment date. Each invoice is tied to one MKTG
+        by its Reference# (SO / GM order), in date order until the target is reached; later invoices go to the client&apos;s next MKTG.
+        A client counts only up to its own target, so one big buyer doesn&apos;t cover the others. A client is ready for another fund once
+        it reaches its target.
       </p>
 
       <div className="mt-4 flex flex-wrap items-center gap-2">

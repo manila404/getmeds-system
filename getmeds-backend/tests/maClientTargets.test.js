@@ -45,7 +45,8 @@ beforeAll(async () => {
   });
   await inv('before', ZA, '2026-11-01', 999999);    // before the release: not counted
   await inv('a1', ZA, '2026-11-10', 400000, 'paid', `CT | REP ${stamp}`);
-  await inv('a3', ZA, '2026-11-11', 50000, 'paid', `CT | OTHER ${stamp}`); // another MedRep's order: still counts
+  await inv('a3', ZA, '2026-11-11', 50000, 'paid', `CT | OTHER ${stamp}`); // after A reached its target: left for A's next MKTG
+  await db.prepare('UPDATE zoho_invoices SET invoice_number = ?, reference_number = ? WHERE invoice_id = ?').run(`INV-A1-${stamp}`, `SO-A1-${stamp}`, `a1-${stamp}`);
   await inv('a2', ZA, '2026-11-20', 50000, 'void');  // void: not counted
   await db.prepare('INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, ?, 1)').run(rep, `CT | REP ${stamp}`);
   await db.prepare("INSERT INTO zoho_invoices (invoice_id, date, customer_id, status, total, salesperson_name) VALUES (?, '2026-11-11', ?, 'paid', 0, ?)").run(`zero-${stamp}`, ZB, `CT | REP ${stamp}`);
@@ -75,15 +76,19 @@ test('the amounts must add up to fund × 10, each with a commitment date on or a
 
 test('each client against its own target, from the release to its commitment date', async () => {
   const ma = await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(ma1);
+  await targets.tieAll({ today: '2026-12-07' });
   const { rows, summary } = await targets.progress(ma, { today: '2026-12-07' });
   const by = Object.fromEntries(rows.map((r) => [r.customer_id, r]));
-  expect(by[cA]).toMatchObject({ status: 'reached', achieved: '450000.00', counted: '200000.00', window_from: '2026-11-03', window_to: '2026-11-30' });
+  // A: invoices are tied in date order until its 200,000 is reached; the 400,000 invoice does it.
+  expect(by[cA]).toMatchObject({ status: 'reached', achieved: '400000.00', counted: '200000.00', invoices: 1, window_from: '2026-11-03', window_to: '2026-11-30' });
+  expect(by[cA].docs).toEqual([{
+    type: 'invoice', number: `INV-A1-${stamp}`, reference: `SO-A1-${stamp}`, getmeds_order_id: null, order_id: null,
+    date: '2026-11-10', salesperson: `CT | REP ${stamp}`, amount: '400000.00', counted: true
+  }]);
   expect(by[cB]).toMatchObject({ status: 'missed', invoiced: '30000.00', credited: '5000.00', achieved: '25000.00', remaining: '55000.00' });
-  expect(by[cA]).toMatchObject({ by_requester: '400000.00', by_others: '50000.00' });
-  expect(by[cA].by_salesperson).toEqual([
-    { salesperson: `CT | REP ${stamp}`, amount: '400000.00', requester: true },
-    { salesperson: `CT | OTHER ${stamp}`, amount: '50000.00', requester: false }
-  ]);
+  expect(by[cA]).toMatchObject({ by_requester: '400000.00', by_others: '0.00' });
+  // B: another MedRep's invoice would count too; its credit note (no reference) goes with this cycle.
+  expect(by[cB].docs.map((d) => d.type).sort()).toEqual(['credit_note', 'invoice', 'invoice']);
   expect(by[cC]).toMatchObject({ status: 'not_linked', zoho_linked: false });
   // The big buyer counts only up to its own 200,000: 200,000 + 25,000, not 475,000.
   expect(summary).toMatchObject({ reached: 1, missed: 1, not_linked: 1, counted_total: '225000.00', expected_return: '300000.00' });
@@ -122,4 +127,19 @@ test('alerts go once: reached to the requester, missed to the requester and appr
   told.length = 0;
   await targets.runAlerts(tell, new Date('2026-12-08T04:00:00Z'));
   expect(told.filter((t) => t[0] === ma1)).toEqual([]);
+});
+
+test("an invoice counts for one MKTG only: what's left after a target is reached goes to the client's next MKTG", async () => {
+  const ma3 = await insertMa({
+    status: 'advance_posted', fund: 4000, released: '2026-11-05T02:00:00.000Z',
+    tags: [{ customer_id: cA, name: 'A', category: 'hospital', target_amount: '40000.00', commitment_date: '2026-11-30' }]
+  });
+  await targets.tieAll({ today: '2026-12-07' });
+  const ma = await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(ma3);
+  const [row] = (await targets.progress(ma, { today: '2026-12-07' })).rows;
+  // a1 is ma1's; a3 (another MedRep's order) is free, so it is this MKTG's.
+  expect(row).toMatchObject({ status: 'reached', achieved: '50000.00', by_requester: '0.00', by_others: '50000.00' });
+  expect(row.docs.map((d) => d.number || d.amount)).toEqual(['50000.00']);
+  const tied = await db.prepare('SELECT ma_id FROM ma_target_docs WHERE doc_id = ?').all(`a1-${stamp}`);
+  expect(tied.map((r) => r.ma_id)).toEqual([ma1]);
 });

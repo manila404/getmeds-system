@@ -1619,6 +1619,23 @@ CREATE TABLE IF NOT EXISTS ma_target_alerts (
   PRIMARY KEY (ma_id, customer_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_zoho_invoices_customer_date ON zoho_invoices(customer_id, date);
+-- Dec 7, 2026: each Zoho invoice (and credit note) tied to the MKTG it counts for, with its
+-- Reference# (SO number / GM order id) and the GM order behind it. One MKTG per document: invoices
+-- are tied in date order until the client's target is reached (services/maClientTargets.js).
+CREATE TABLE IF NOT EXISTS ma_target_docs (
+  doc_type TEXT NOT NULL CHECK (doc_type IN ('invoice', 'credit_note')),
+  doc_id TEXT NOT NULL,
+  ma_id INTEGER NOT NULL REFERENCES ma_requests(id) ON DELETE CASCADE,
+  customer_id INTEGER NOT NULL,
+  doc_number TEXT,
+  reference_number TEXT,
+  order_id INTEGER,
+  getmeds_order_id TEXT,
+  doc_date TEXT,
+  tied_at TEXT NOT NULL,
+  PRIMARY KEY (doc_type, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ma_target_docs_ma ON ma_target_docs(ma_id, customer_id);
 CREATE INDEX IF NOT EXISTS idx_zoho_credit_notes_customer_date ON zoho_credit_notes(customer_id, date);
 ALTER TABLE ma_approval_steps DROP CONSTRAINT IF EXISTS ma_approval_steps_status_check;
 ALTER TABLE ma_approval_steps ADD CONSTRAINT ma_approval_steps_status_check CHECK (status IN (
