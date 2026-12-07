@@ -70,6 +70,9 @@ test('the amounts must add up to fund × 10, each with a commitment date on or a
   const ok = await targets.parse([{ customer_id: cA, target_amount: '250,000', commitment_date: '2027-01-31' }, { customer_id: cB, target_amount: 50000, commitment_date: '2027-01-31' }], ctx);
   expect(ok.map((t) => t.target_amount)).toEqual(['250000.00', '50000.00']);
   await expect(targets.parse([{ customer_id: cA, target_amount: '250000', commitment_date: '2027-01-31' }], ctx)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  // A fund set from the clients' total ÷ 10 (rounded up): 100.05 → fund 10.01 → expected 100.10, close enough.
+  expect(await targets.parse([{ customer_id: cA, target_amount: '100.05', commitment_date: '2027-01-31' }], { ...ctx, fund: 10.01 })).toHaveLength(1);
+  await expect(targets.parse([{ customer_id: cA, target_amount: '100.00', commitment_date: '2027-01-31' }], { ...ctx, fund: 10.01 })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   await expect(targets.parse([{ customer_id: cA, target_amount: '300000' }], ctx)).rejects.toThrow(/commitment date/);
   await expect(targets.parse([{ customer_id: cA, target_amount: '300000', commitment_date: '2026-10-01' }], ctx)).rejects.toThrow(/before the activity starts/);
 });

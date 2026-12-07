@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { X, Building2, Stethoscope, User, Truck, Tag, AlertTriangle, Divide, ChevronDown } from 'lucide-react';
 import client from '../../api/client';
 import CustomerAutocomplete from '../../components/orders/CustomerAutocomplete';
+import Modal from '../../components/ui/Modal';
 import { peso } from './maShared';
 
 /**
@@ -121,25 +122,55 @@ const useTargetCheck = (ids, exclude) => useQuery({
 
 const input = 'w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-getmeds-blue/30';
 
-const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate = null, excludeId = null, disabled = false }) => {
+/** Within this many centavos the amounts "add up" (fund × 10 cannot always hit an amount to the centavo). */
+const SLACK = 10;
+const sumOf = (list) => list.reduce((t, x) => t + (toCents(x.target_amount) || 0), 0);
+
+/**
+ * Dec 7, 2026 (Van): the fund comes first.
+ *   - fund still blank (`fundDriven`): the clients' amounts set it: fund = their total ÷ 10, through
+ *     `onSetFund(totalCents)`;
+ *   - fund already entered: when a client's amount takes the total over the expected return, a
+ *     confirmation asks to raise the fund to match, or keep it and give this client what is left.
+ */
+const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate = null, excludeId = null, disabled = false, fundDriven = false, onSetFund = null }) => {
   const editable = Boolean(onChange);
   const expected = toCents(expectedReturn);
-  const sum = value.reduce((t, x) => t + (toCents(x.target_amount) || 0), 0);
+  const sum = sumOf(value);
   const left = expected === null ? null : expected - sum;
   const check = useTargetCheck(value.map((t) => t.customer_id), excludeId);
+  const [over, setOver] = useState(null); // { id, name, total, others }
+  const auto = fundDriven && Boolean(onSetFund);
 
+  const commit = (list) => {
+    onChange(list);
+    if (auto) onSetFund(sumOf(list));
+  };
   const add = (customer) => {
     if (!customer || value.some((t) => t.customer_id === customer.id)) return;
-    const rest = left !== null && left > 0 ? centsStr(left) : '';
-    onChange([...value, { customer_id: customer.id, name: customer.name, category: customer.category || null, target_amount: rest, commitment_date: '' }]);
+    const rest = !auto && left !== null && left > 0 ? centsStr(left) : '';
+    commit([...value, { customer_id: customer.id, name: customer.name, category: customer.category || null, target_amount: rest, commitment_date: '' }]);
   };
-  const edit = (id, k, v) => onChange(value.map((t) => (t.customer_id === id ? { ...t, [k]: v } : t)));
+  const edit = (id, k, v) => commit(value.map((t) => (t.customer_id === id ? { ...t, [k]: v } : t)));
   // Even split to the centavo; the last client takes the remainder so it adds up exactly.
   const split = () => {
     if (expected === null || !value.length) return;
     const each = Math.floor(expected / value.length);
-    onChange(value.map((t, i) => ({ ...t, target_amount: centsStr(i === value.length - 1 ? expected - each * (value.length - 1) : each) })));
+    commit(value.map((t, i) => ({ ...t, target_amount: centsStr(i === value.length - 1 ? expected - each * (value.length - 1) : each) })));
   };
+  // Leaving a client's amount: over the fund's expected return → ask.
+  const checkOver = (t) => {
+    if (auto || expected === null) return;
+    const total = sumOf(value);
+    if (total - expected < SLACK) return;
+    setOver({ id: t.customer_id, name: t.name, total, others: total - (toCents(t.target_amount) || 0) });
+  };
+  const keepFund = () => {
+    const rest = expected - over.others;
+    if (rest > 0) commit(value.map((t) => (t.customer_id === over.id ? { ...t, target_amount: centsStr(rest) } : t)));
+    setOver(null);
+  };
+  const raiseFund = () => { onSetFund(over.total); setOver(null); };
 
   if (!editable) {
     return value.length ? (
@@ -147,6 +178,7 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate 
     ) : <p className="text-sm text-ink-secondary">No target clients tagged.</p>;
   }
 
+  const fits = left !== null && Math.abs(left) < SLACK;
   return (
     <div className="space-y-2">
       {value.length > 0 && (
@@ -158,23 +190,24 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate 
             <div key={t.customer_id} className="grid grid-cols-1 sm:grid-cols-[1fr_150px_150px_28px] gap-2 items-center px-3 py-2">
               <div className="min-w-0"><TargetChip t={t} /></div>
               <input className={input} inputMode="decimal" disabled={disabled} aria-label={`Target for ${t.name}`} placeholder="Amount"
-                value={t.target_amount ?? ''} onChange={(e) => edit(t.customer_id, 'target_amount', e.target.value)} />
+                value={t.target_amount ?? ''} onChange={(e) => edit(t.customer_id, 'target_amount', e.target.value)} onBlur={() => checkOver(t)} />
               <input className={input} type="date" disabled={disabled} min={startDate || undefined} aria-label={`Commitment date for ${t.name}`}
                 value={t.commitment_date || ''} onChange={(e) => edit(t.customer_id, 'commitment_date', e.target.value)} />
-              <button type="button" disabled={disabled} onClick={() => onChange(value.filter((x) => x.customer_id !== t.customer_id))}
+              <button type="button" disabled={disabled} onClick={() => commit(value.filter((x) => x.customer_id !== t.customer_id))}
                 aria-label={`Remove ${t.name}`} className="justify-self-end rounded-md p-1 text-ink-secondary hover:bg-slate-100 hover:text-red-700">
                 <X className="w-4 h-4" />
               </button>
             </div>
           ))}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-            <span className={left === 0 ? 'text-emerald-700 font-semibold' : 'text-amber-800 font-semibold'}>
-              {expected === null ? `Total ${peso(centsStr(sum))}`
-                : left === 0 ? `Adds up to the expected return of ${peso(expectedReturn)}`
-                  : left > 0 ? `${peso(centsStr(left))} of the ${peso(expectedReturn)} expected return still to assign`
-                    : `${peso(centsStr(-left))} over the ${peso(expectedReturn)} expected return`}
+            <span className={fits || auto ? 'text-emerald-700 font-semibold' : 'text-amber-800 font-semibold'}>
+              {auto ? `Total ${peso(centsStr(sum))}: the fund requested is set to ${peso(centsStr(Math.ceil(sum / 10)))} (÷ 10)`
+                : expected === null ? `Total ${peso(centsStr(sum))}`
+                  : fits ? `Adds up to the expected return of ${peso(expectedReturn)}`
+                    : left > 0 ? `${peso(centsStr(left))} of the ${peso(expectedReturn)} expected return still to assign`
+                      : `${peso(centsStr(-left))} over the ${peso(expectedReturn)} expected return`}
             </span>
-            {expected !== null && (
+            {expected !== null && !auto && (
               <button type="button" disabled={disabled} onClick={split} className="inline-flex items-center gap-1 font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
                 <Divide className="w-3.5 h-3.5" /> Split evenly
               </button>
@@ -189,6 +222,34 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate 
         disabled={disabled}
         placeholder="Tag a hospital, doctor or other client… (not there? create them)"
       />
+      <Modal isOpen={Boolean(over)} onClose={() => setOver(null)} title="The clients' targets are over the fund">
+        {over && (() => {
+          const rest = expected - over.others;
+          const newFund = Math.ceil(over.total / 10);
+          return (
+            <div className="space-y-3 text-sm">
+              <p className="text-ink-secondary">
+                The clients now add up to <span className="font-semibold text-ink-primary">{peso(centsStr(over.total))}</span>, but the fund requested
+                expects <span className="font-semibold text-ink-primary">{peso(expectedReturn)}</span> (fund × 10).
+              </p>
+              {onSetFund && (
+                <button type="button" onClick={raiseFund} className="w-full rounded-lg border border-getmeds-blue bg-getmeds-blue px-3 py-2.5 text-left text-white hover:bg-getmeds-blue-hover">
+                  <span className="block font-semibold">Raise the fund to {peso(centsStr(newFund))}</span>
+                  <span className="block text-xs opacity-90">So the expected return matches the clients&apos; {peso(centsStr(over.total))}.</span>
+                </button>
+              )}
+              <button type="button" onClick={keepFund} disabled={rest <= 0}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-left hover:bg-slate-50 disabled:opacity-50">
+                <span className="block font-semibold text-ink-primary">Keep the fund at {peso(centsStr(Math.round(expected / 10)))}</span>
+                <span className="block text-xs text-ink-secondary">
+                  {rest > 0 ? `${over.name} gets what is left: ${peso(centsStr(rest))}.` : 'The other clients already take the whole expected return; lower them first.'}
+                </span>
+              </button>
+              <button type="button" onClick={() => setOver(null)} className="text-xs font-semibold text-ink-secondary hover:text-ink-primary">I&apos;ll change the amounts myself</button>
+            </div>
+          );
+        })()}
+      </Modal>
     </div>
   );
 };

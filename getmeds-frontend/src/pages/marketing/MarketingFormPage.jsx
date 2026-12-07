@@ -102,6 +102,11 @@ const MarketingFormPage = () => {
   const [included, setIncluded] = useState([]);
   // Dec 5, 2026: target clients tagged from Customers (chips).
   const [targets, setTargets] = useState([]);
+  // Dec 7, 2026: while the fund is blank, the target clients' total sets it (÷ 10); typing a fund stops that.
+  const [fundAuto, setFundAuto] = useState(!editing);
+  const setFundFromTargets = (cents) => {
+    setF((s) => ({ ...s, total_requested: cents > 0 ? (Math.ceil(cents / 10) / 100).toFixed(2) : '' }));
+  };
   // Dec 4, 2026: what the fund is for, and receipts (required for a reimbursement).
   const [receipts, setReceipts] = useState([]);
   const [acks, setAcks] = useState([]); // sponsorship: the sponsored party's acknowledgement letter
@@ -160,7 +165,7 @@ const MarketingFormPage = () => {
 
   // Dec 4, 2026: unfinished entries are kept in this browser for a few hours (hooks/useFormDraft.js).
   const draft = useFormDraft(editing ? `ma-form:edit:${editId}` : 'ma-form:new',
-    { f, types, other, roi, included, returnsPct, resubmitNote, targets },
+    { f, types, other, roi, included, returnsPct, resubmitNote, targets, fundAuto },
     {
       enabled: editing ? loaded : suggestApplied,
       note: 'Attached files and receipts are not kept; add them again.',
@@ -171,6 +176,8 @@ const MarketingFormPage = () => {
         if (Array.isArray(d.roi) && d.roi.length) setRoi(d.roi);
         if (Array.isArray(d.included)) setIncluded(d.included);
         if (Array.isArray(d.targets)) setTargets(d.targets);
+        if (typeof d.fundAuto === 'boolean') setFundAuto(d.fundAuto);
+        else if (d.f && d.f.total_requested) setFundAuto(false);
         setReturnsPct(d.returnsPct || '');
         setResubmitNote(d.resubmitNote || '');
       }
@@ -355,10 +362,6 @@ const MarketingFormPage = () => {
             <PeoplePicker value={included} onChange={setIncluded} options={team?.people || []} />
           </Field>
           <Field title="Target client / client group" required><input required className={input} value={f.target_client} onChange={set('target_client')} maxLength={300} /></Field>
-          <Field title="Tag target clients" className="sm:col-span-2"
-            hint="The hospitals, doctors and other clients the expected return (fund × 10) is to come from. For each one, enter the amount you commit them to and the commitment date; the amounts add up to the expected return. Their Zoho invoices from the fund's release to that date count toward it. Your Team Lead and Head approve these with the form.">
-            <TargetClients value={targets} onChange={setTargets} expectedReturn={target.expected_return} startDate={f.start_date || null} excludeId={editing ? editId : null} />
-          </Field>
           <Field title="Target location" required><input required className={input} value={f.target_location} onChange={set('target_location')} maxLength={300} /></Field>
           <Field title="Target number of attendees" required><input required type="number" min="0" step="1" className={input} value={f.target_attendees} onChange={set('target_attendees')} /></Field>
           <div className="grid grid-cols-2 gap-3">
@@ -369,8 +372,19 @@ const MarketingFormPage = () => {
       </Section>
 
       <Section title="Fund requested">
-        <Field title="Total fund requested (₱)" required className="max-w-xs" hint="One amount for the whole activity: meals, venue, materials, samples and so on.">
-          <input type="number" min="0" step="0.01" className={input} value={f.total_requested} onChange={set('total_requested')} required />
+        <Field title="Total fund requested (₱)" required className="max-w-xs"
+          hint={fundAuto && targets.length ? 'Set from your target clients below (their total ÷ 10). Type an amount to set it yourself.' : 'One amount for the whole activity: meals, venue, materials, samples and so on.'}>
+          <input type="number" min="0" step="0.01" className={input} value={f.total_requested} required
+            onChange={(e) => { setFundAuto(e.target.value === ''); setF((s) => ({ ...s, total_requested: e.target.value })); }} />
+        </Field>
+      </Section>
+
+      {/* Dec 7, 2026 (Van): after the fund, so each client's amount is allocated from it. */}
+      <Section title="Target clients and commitments">
+        <Field title="Tag target clients"
+          hint="The hospitals, doctors and other clients the expected return (fund × 10) is to come from. For each one, enter the amount you commit them to and the commitment date; the amounts add up to the expected return. If the fund is still blank, it is set from their total. Their Zoho invoices from the fund's release to that date count toward it. Your Team Lead and Head approve these with the form.">
+          <TargetClients value={targets} onChange={setTargets} expectedReturn={total > 0 ? target.expected_return : null} startDate={f.start_date || null}
+            excludeId={editing ? editId : null} fundDriven={fundAuto} onSetFund={setFundFromTargets} />
         </Field>
       </Section>
 
