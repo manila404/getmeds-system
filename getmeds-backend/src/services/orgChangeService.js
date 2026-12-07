@@ -639,6 +639,11 @@ async function approve(admin, id, note, { quiet = false } = {}) {
   const requester = await userRow(r.requester_id);
   const ops = JSON.parse(r.operations || '[]');
   let touched = new Set();
+  // Dec 7, 2026: who led each territory before (its row's account), to know whose Team Lead was
+  // simply following the row; see below.
+  const leadBefore = new Map((await db.prepare(
+    'SELECT t.id, m.user_id FROM sales_territories t JOIN sales_managers m ON m.id = t.manager_id'
+  ).all()).map((x) => [x.id, x.user_id || null]));
 
   try {
     await db.transaction(async () => {
@@ -660,8 +665,14 @@ async function approve(admin, id, note, { quiet = false } = {}) {
   try {
     if (touched.size) {
       const s = await structure.getStructure();
+      // Dec 7, 2026: only people who followed the row they moved with (their Team Lead was that row's
+      // lead) or had none. Someone under a lead the org chart does not show (Antonette under Emman,
+      // while the row says Honey) keeps their Team Lead: on Dec 7 three RX approvals re-pointed four
+      // such people to Honey, and their leads lost them.
       const ids = s.heads.flatMap((h) => h.channels).flatMap((c) => c.managers).flatMap((m) => m.territories)
-        .filter((t) => touched.has(t.id)).flatMap((t) => t.accounts).filter((a) => a.role === 'medrep').map((a) => a.id);
+        .filter((t) => touched.has(t.id))
+        .flatMap((t) => t.accounts.filter((a) => a.role === 'medrep' && (!a.team_lead_id || a.team_lead_id === leadBefore.get(t.id))))
+        .map((a) => a.id);
       if (ids.length) await structure.applyTeamLeads([...new Set(ids)], admin.id);
     }
   } catch (err) {

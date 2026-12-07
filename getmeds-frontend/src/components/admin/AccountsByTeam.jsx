@@ -376,7 +376,7 @@ const Row = ({ r, onOpen, actions, onFixTl }) => {
         </div>
       </td>
       <td className="py-2 pr-3 whitespace-nowrap">
-        {!r.missing && <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${k.chip}`}>{k.label}{r.shared ? ' · shared' : ''}</span>}
+        {!r.missing && <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${k.chip}`}>{r.leader ? 'Leader' : k.label}{r.shared ? ' · shared' : ''}</span>}
       </td>
       <td className="py-2 pr-3 text-[12.5px] text-ink-secondary">{r.handles}</td>
       <td className="py-2 pr-3 text-[12px] font-mono text-ink-secondary">
@@ -835,6 +835,37 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged, query = '' 
     if (!data) return null;
     const sections = sortChannels( data.heads.flatMap((h) => h.channels.map((c) => ({ h, c, ...channelRows(h, c, usersById) }))));
     const placed = new Set(sections.flatMap((s) => [...s.placed]));
+    // Dec 7, 2026: Leaders. A Team Lead with no row of their own whose Team Lead leads a team here
+    // (Emman, Khalygen, Ailyn under Honey in RX) is shown in that team, right under their lead, with
+    // the people below them, instead of under "Team leads not in a division".
+    const isActive = (u) => u.is_active === 1 || u.is_active === true;
+    for (const u of users) {
+      if (placed.has(u.id) || String(u.role).toLowerCase() !== 'team_lead' || !u.team_lead_id || !isActive(u)) continue;
+      // The team their lead leads that holds their own people (Honey leads RX and RX · B2C; Emman's
+      // people are in RX), else the one named like their Zoho prefix ("RX | CEBU NORTH" -> RX).
+      const leadAt = (sec) => sec.rows.findIndex((r) => (r.kind === 'lead' || r.kind === 'head') && r.user && r.user.id === u.team_lead_id);
+      const theirs = users.filter((x) => x.team_lead_id === u.id).map((x) => x.id);
+      const prefix = String(u.salesperson || '').split('|')[0].trim().toUpperCase();
+      const candidates = sections.filter((sec) => leadAt(sec) !== -1);
+      const pick = candidates.find((sec) => theirs.some((id) => sec.placed.has(id)))
+        || candidates.find((sec) => String(sec.c.name).toUpperCase() === prefix) || candidates[0];
+      for (const sec of pick ? [pick] : []) {
+        const at = leadAt(sec);
+        const lead = sec.rows[at];
+        const n = users.filter((x) => x.team_lead_id === u.id && isActive(x)).length;
+        let end = at + 1;
+        while (end < sec.rows.length && sec.rows[end].level > lead.level) end += 1;
+        sec.rows.splice(end, 0, {
+          key: `c${sec.c.id}-leader-${u.id}`, level: lead.level + 1, kind: 'lead', leader: true,
+          name: displayName(u), user: { id: u.id, name: u.name, role: u.role },
+          handles: `Leader under ${lead.user.name} · ${n} team member${n === 1 ? '' : 's'}`,
+          zoho: u.salesperson || '', status: { text: 'Active', tone: 'ok' }, act: null,
+        });
+        sec.placed.add(u.id);
+        placed.add(u.id);
+        break;
+      }
+    }
     const others = users
       .filter((u) => !placed.has(u.id))
       .sort((a, b) => String(a.role).localeCompare(String(b.role)) || String(a.name).localeCompare(String(b.name)));

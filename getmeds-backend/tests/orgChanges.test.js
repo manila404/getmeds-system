@@ -110,3 +110,16 @@ test('HTTP: anyone signed in gets their status; only Admin approves', async () =
   const no = await request(app).post('/api/org-changes/1/approve').set('Authorization', `Bearer ${medrep}`).send({});
   expect(no.status).toBe(403);
 }, 30000); // loads the whole app cold
+
+test("Dec 7, 2026: someone under a lead the org chart does not show keeps that lead when their row moves", async () => {
+  // Like Antonette (RX | CEBU NORTH) under Emman, while the row she sits in is Honey's.
+  const sub = await user('sublead', 'team_lead');
+  const rep2 = await user('rep2', 'medrep');
+  const t2 = (await db.prepare('INSERT INTO sales_territories (manager_id, zoho_salesperson) VALUES (?, ?)').run(m1, `ORG2 | ${stamp}`)).lastInsertRowid;
+  await db.prepare('INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, ?, 1)').run(rep2.id, `ORG2 | ${stamp}`);
+  await db.prepare('UPDATE users SET team_lead_id = ? WHERE id = ?').run(sub.id, rep2.id);
+  const req = await svc.submit(head, { changes: [{ kind: 'move_person', territory_id: t2, to_manager_id: m2 }] });
+  await svc.approve(admin, req.id);
+  expect(await managerOf(t2)).toBe(m2);
+  expect((await db.prepare('SELECT team_lead_id FROM users WHERE id = ?').get(rep2.id)).team_lead_id).toBe(sub.id);
+});
