@@ -95,6 +95,8 @@ function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={user ? <Navigate to="/dashboard" replace /> : <LoginPage />} />
+        {/* Dec 7, 2026: sign in to another account while one is in use (the account switcher). */}
+        <Route path="/signin" element={<LoginPage />} />
 
         {/* Sep 11, 2026: self-service sign-up was removed — accounts are
             created by an admin on /admin/users. The old URL goes to the login

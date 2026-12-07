@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation, Link, Navigate } from 'react-router-dom';
+import { switchTo, forget, markSignedOut, MAX_SIGNED_IN } from '../auth/accountsHere';
+import { useAccountsHere, AccountRow } from '../components/auth/AccountsHere';
 import ErrorMessage from '../components/ui/ErrorMessage';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import { Eye, EyeOff, FlaskConical, ArrowRight } from 'lucide-react';
@@ -8,7 +10,10 @@ import employeeBg from '../assets/employee.jpg';
 import SampleAccountsPicker from '../components/auth/SampleAccountsPicker';
 
 const LoginPage = () => {
-  const [email, setEmail] = useState('');
+  const location = useLocation();
+  // Dec 7, 2026: "Add another account" (and Sign in on a signed-out account) open this page with
+  // ?add=1, the email filled in; the account in use stays signed in, to switch between.
+  const [email, setEmail] = useState(location.state?.email || '');
   const [password, setPassword] = useState('');
   const [error, setError] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -20,8 +25,13 @@ const LoginPage = () => {
   // Dec 4, 2026: set when the password was right and the account uses two-factor sign-in.
   const [mfaToken, setMfaToken] = useState(null);
   const [code, setCode] = useState('');
-  const { login, verifyTwoFactor, quickLogin } = useAuth();
+  const { user, login, verifyTwoFactor, quickLogin } = useAuth();
   const navigate = useNavigate();
+  const adding = Boolean(user) && new URLSearchParams(location.search).get('add') === '1';
+  const here = useAccountsHere();
+  const full = adding && here.filter((a) => a.token).length >= MAX_SIGNED_IN;
+  // Signed in: the app opens afresh as the account just added, nothing of the other one on screen.
+  const done = () => (adding ? window.location.assign('/dashboard') : navigate('/'));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -31,7 +41,7 @@ const LoginPage = () => {
     try {
       if (mfaToken) {
         await verifyTwoFactor(mfaToken, code);
-        navigate('/');
+        done();
         return;
       }
       const result = await login(email, password);
@@ -40,7 +50,7 @@ const LoginPage = () => {
         setCode('');
         return;
       }
-      navigate('/');
+      done();
     } catch (err) {
       // An expired code step goes back to the password.
       if (err.response?.data?.error?.code === 'MFA_EXPIRED') { setMfaToken(null); setPassword(''); }
@@ -72,6 +82,9 @@ const LoginPage = () => {
       setIsLoading(false);
     }
   };
+
+  // Signed in already and not adding an account: nothing to do here.
+  if (user && !adding && !isLoading) return <Navigate to="/dashboard" replace />;
 
   return (
     <div className="min-h-screen w-full flex font-sans relative overflow-y-auto bg-gray-900">
@@ -121,8 +134,31 @@ const LoginPage = () => {
               )}
             </div>
             <p className="text-xs sm:text-[14px] text-ink-secondary text-center mt-1.5 mb-6 sm:mb-8">
-              We missed you! Please enter your details.
+              {adding ? 'Sign in to another account.' : 'We missed you! Please enter your details.'}
             </p>
+
+            {adding && (
+              <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2.5 text-xs text-ink-secondary">
+                Adding another account. <b className="text-ink-primary">{user.name}</b> stays signed in: switch between them from your name at the top right.{' '}
+                <Link to="/dashboard" className="font-semibold text-getmeds-blue hover:underline">Cancel</Link>
+                {full && <p className="mt-1.5 font-semibold text-amber-700">At most {MAX_SIGNED_IN} accounts can be signed in here. Sign one out first.</p>}
+              </div>
+            )}
+
+            {/* Dec 7, 2026: the accounts on this browser, as Google's sign-in lists them. */}
+            {!adding && !mfaToken && here.length > 0 && (
+              <div className="mb-6 overflow-hidden rounded-xl border border-slate-200">
+                <p className="px-4 pt-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">Accounts on this browser</p>
+                {here.map((a) => (
+                  <div key={a.id} className="border-t border-slate-100">
+                    <AccountRow account={a} busy={isLoading}
+                      onOpen={() => switchTo(a.id)} onSignOut={() => markSignedOut([a.id])}
+                      onSignIn={() => { setEmail(a.email || ''); setPassword(''); setError(null); }}
+                      onRemove={() => forget(a.id)} />
+                  </div>
+                ))}
+              </div>
+            )}
 
             {import.meta.env.VITE_TEST_MODE === 'true' && (
               <div className="mb-6">
@@ -218,7 +254,7 @@ const LoginPage = () => {
               <div className="pt-4">
                 <button
                   type="submit"
-                  disabled={isLoading}
+                  disabled={isLoading || full}
                   className="w-full bg-getmeds-blue text-white rounded-xl py-3.5 text-[15px] font-medium hover:bg-getmeds-blue-hover transition-colors focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-getmeds-blue disabled:opacity-70 flex items-center justify-center shadow-lg shadow-getmeds-blue/25"
                 >
                   {isLoading ? <LoadingSpinner size="sm" className="mr-2" /> : null}

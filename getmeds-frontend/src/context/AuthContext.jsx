@@ -3,6 +3,7 @@ import client from '../api/client';
 import toast from 'react-hot-toast';
 import { roleLabel } from '../constants/roles';
 import { clearAllDrafts } from '../hooks/useFormDraft';
+import { noteSignedIn, markSignedOut, markExpired, loadAccounts, nextSignedIn, switchTo } from '../auth/accountsHere';
 
 export const AuthContext = createContext();
 
@@ -33,12 +34,14 @@ export const AuthProvider = ({ children }) => {
         const { data } = await client.get('/api/auth/me');
         if (cancelled) return;
         setUser(data.data.user);
+        noteSignedIn(data.data.user, token);
         setConnectionError(false);
         setIsLoading(false);
       } catch (error) {
         if (cancelled) return;
         if (error.response?.status === 401) {
-          logout();
+          markExpired(token);
+          logout({ expired: true });
           setIsLoading(false);
           return;
         }
@@ -119,6 +122,14 @@ export const AuthProvider = ({ children }) => {
     };
   }, [token]);
 
+  // Dec 7, 2026: another tab switched account or signed out: this tab follows, so it never shows one
+  // account while acting as another.
+  useEffect(() => {
+    const onStorage = (e) => { if (e.key === 'token' && e.newValue !== token) window.location.reload(); };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [token]);
+
   // Dec 4, 2026: the server answered "set a new password / set up 2FA first" (api/client.js
   // dispatches it): re-read the account so App shows the setup screen.
   useEffect(() => {
@@ -133,6 +144,7 @@ export const AuthProvider = ({ children }) => {
   const establishSession = (data) => {
     const { token: newToken, user: userData } = data;
     localStorage.setItem('token', newToken);
+    noteSignedIn(userData, newToken);
     setToken(newToken);
     setUser(userData);
     return userData;
@@ -160,13 +172,36 @@ export const AuthProvider = ({ children }) => {
     throw new Error('Quick login failed');
   };
 
-  const logout = () => {
+  // Dec 7, 2026: signing out of the account in use keeps it listed here as "Signed out"; the other
+  // accounts on this browser stay signed in (signOutAll for every one).
+  const logout = ({ expired = false } = {}) => {
+    if (!expired && user) markSignedOut([user.id]);
     localStorage.removeItem('token');
     // Dec 4, 2026: unfinished form entries are kept per browser; signing out removes them (shared
     // computers). An EXPIRED session (api/client.js on 401) keeps them: that is what they are for.
     clearAllDrafts();
     setToken(null);
     setUser(null);
+  };
+
+  /** Signs every account on this browser out. */
+  const signOutAll = () => {
+    markSignedOut(loadAccounts().filter((a) => a.token).map((a) => a.id));
+    logout({ expired: true });
+    window.location.assign('/');
+  };
+
+  /** Signs one account out of this browser; the one in use: the next one opens, else the sign-in. */
+  const signOutOf = (id) => {
+    if (user && id === user.id) {
+      markSignedOut([id]);
+      const next = nextSignedIn(id);
+      if (next) { switchTo(next.id); return; }
+      logout({ expired: true });
+      window.location.assign('/');
+      return;
+    }
+    markSignedOut([id]);
   };
 
   // Sep 5, 2026: Profile Settings needs to update what the rest of the app
@@ -182,7 +217,7 @@ export const AuthProvider = ({ children }) => {
   };
 
   return (
-    <AuthContext.Provider value={{ user, token, login, verifyTwoFactor, quickLogin, logout, refreshUser, adoptSession: establishSession, isLoading, connectionError }}>
+    <AuthContext.Provider value={{ user, token, login, verifyTwoFactor, quickLogin, logout, signOutAll, signOutOf, refreshUser, adoptSession: establishSession, isLoading, connectionError }}>
       {children}
     </AuthContext.Provider>
   );

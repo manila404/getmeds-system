@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { markExpired } from '../auth/accountsHere';
 
 const client = axios.create({
   baseURL: import.meta.env.VITE_API_URL || 'http://localhost:4000',
@@ -53,6 +54,8 @@ client.interceptors.response.use(
     const code = error.response?.data?.error?.code;
     // Dec 4, 2026: SESSION_REVOKED too — Admin reset this account, or its password changed elsewhere.
     if (error.response?.status === 401 && (code === 'UNAUTHORIZED' || code === 'SESSION_REVOKED') && !skipAuthRedirect) {
+      // Dec 7, 2026: kept on this browser's account list as "Session expired" (auth/accountsHere.js).
+      markExpired(localStorage.getItem('token'));
       localStorage.removeItem('token');
       window.location.href = '/';
     }

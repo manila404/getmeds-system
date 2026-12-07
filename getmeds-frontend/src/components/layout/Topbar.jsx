@@ -7,10 +7,8 @@ import { usePushNotifications } from '../../hooks/usePushNotifications';
 import toast from 'react-hot-toast';
 import { isAlertSoundOn, setAlertSoundOn, playAlertSound, isAlertSoundLocked, onAlertSoundLockChange, unlockAlertSound } from '../../utils/alertSound';
 import NotificationBell from '../ui/NotificationBell';
-import ConfirmDialog from '../ui/ConfirmDialog';
 import client from '../../api/client';
 import {
-  LogOut,
   User,
   CheckCheck,
   Package,
@@ -18,7 +16,6 @@ import {
   AlertTriangle,
   Menu,
   Search,
-  Settings,
   ChevronDown,
   Users,
   Pill,
@@ -32,6 +29,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { formatPHT } from '../../utils/dateUtils';
 import { roleLabel } from '../../constants/roles';
+import AccountMenu, { SignOutDialog } from '../auth/AccountMenu';
 
 const roleBadgeStyles = {
   medrep: 'bg-getmeds-blue/10 text-getmeds-blue-dark border-getmeds-blue/30',
@@ -42,7 +40,7 @@ const roleBadgeStyles = {
 };
 
 const Topbar = ({ onToggleSidebar }) => {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const { notifications, unreadCount, markAsRead, markAllAsRead, isLoading: notificationsLoading } = useNotifications();
   // Nov 27, 2026: the "order on hold" / "order to approve" sounds.
   useAlertSounds({ role: user?.role, notifications, notificationsLoaded: !notificationsLoading });
@@ -525,54 +523,19 @@ const Topbar = ({ onToggleSidebar }) => {
             />
           </button>
 
+          {/* Dec 7, 2026: the account switcher, "like Google" (components/auth/AccountMenu.jsx). */}
           {isUserMenuOpen && (
-            <div className="absolute top-full right-0 mt-1.5 w-56 max-w-[calc(100vw-1rem)] bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-50 animate-in fade-in slide-in-from-top-2 duration-150">
-              <div className="px-3.5 py-2 border-b border-slate-100">
-                <p className="text-sm font-semibold text-ink-primary truncate">{user?.name}</p>
-                <p className="text-xs text-ink-secondary truncate">{user?.email}</p>
-                <div className="mt-1 sm:hidden">
-                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider border ${roleBadgeStyle}`}>
-                    {roleLabel(user?.role)}
-                  </span>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsUserMenuOpen(false);
-                  navigate('/profile');
-                }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-ink-primary hover:bg-surface transition-colors"
-              >
-                <Settings size={15} className="text-ink-secondary" />
-                Profile Settings
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsUserMenuOpen(false);
-                  setIsLogoutDialogOpen(true);
-                }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-state-error hover:bg-state-error-light transition-colors"
-              >
-                <LogOut size={15} />
-                Sign Out
-              </button>
+            <div className="absolute top-full right-0 mt-1.5 w-80 max-w-[calc(100vw-1rem)] z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+              <AccountMenu
+                onDone={() => setIsUserMenuOpen(false)}
+                onAskSignOut={() => { setIsUserMenuOpen(false); setIsLogoutDialogOpen(true); }}
+              />
             </div>
           )}
         </div>
       </div>
 
-      <ConfirmDialog
-        isOpen={isLogoutDialogOpen}
-        onClose={() => setIsLogoutDialogOpen(false)}
-        onConfirm={logout}
-        title="Sign Out Confirmation"
-        message="Are you sure you want to sign out of the Getmeds system?"
-        confirmText="Sign Out"
-        cancelText="Cancel"
-        variant="danger"
-      />
+      {isLogoutDialogOpen && <SignOutDialog onClose={() => setIsLogoutDialogOpen(false)} />}
     </header>
   );
 };
