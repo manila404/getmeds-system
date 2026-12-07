@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Loader2, Plus, Trash2, Paperclip, X, Lock, Wallet, ReceiptText, HandCoins, FileSignature } from 'lucide-react';
@@ -82,6 +82,9 @@ const MarketingFormPage = () => {
   const navigate = useNavigate();
   const { id: editId } = useParams();
   const editing = Boolean(editId);
+  // Dec 7, 2026 (Van): /marketing/:id/review is the Head editing the request while it waits on them.
+  const { pathname } = useLocation();
+  const reviewing = editing && /\/review$/.test(pathname);
   const { data: existing, isLoading: loadingExisting, isError: existingError } = useQuery({
     queryKey: ['marketing-detail', editId],
     queryFn: () => client.get(`/api/marketing/${editId}`).then((r) => r.data?.data),
@@ -93,6 +96,8 @@ const MarketingFormPage = () => {
     staleTime: 5 * 60_000
   });
   const notesMax = opts?.notes_max || 500;
+  // The Department is the request's own when the Head reviews it (not the Head's team).
+  const lockedDept = reviewing ? (existing?.ma ? { department: existing.ma.department, team: existing.ma.number } : null) : opts?.locked_department;
   const { data: team } = useQuery({
     queryKey: ['marketing-team'],
     queryFn: () => client.get('/api/marketing/team').then((r) => r.data?.data),
@@ -159,13 +164,13 @@ const MarketingFormPage = () => {
   const [suggestApplied, setSuggestApplied] = useState(false);
   useEffect(() => {
     if (editing || suggestApplied || !opts) return;
-    if (opts.locked_department) setF((s) => ({ ...s, department: opts.locked_department.department }));
+    if (lockedDept) setF((s) => ({ ...s, department: lockedDept.department }));
     else if (opts.suggested_department) setF((s) => (s.department ? s : { ...s, department: opts.suggested_department }));
     setSuggestApplied(true);
   }, [editing, suggestApplied, opts]);
 
   // Dec 4, 2026: unfinished entries are kept in this browser for a few hours (hooks/useFormDraft.js).
-  const draft = useFormDraft(editing ? `ma-form:edit:${editId}` : 'ma-form:new',
+  const draft = useFormDraft(editing ? `ma-form:${reviewing ? 'review' : 'edit'}:${editId}` : 'ma-form:new',
     { f, types, other, roi, included, returnsPct, resubmitNote, targets, fundAuto },
     {
       enabled: editing ? loaded : suggestApplied,
@@ -230,7 +235,9 @@ const MarketingFormPage = () => {
 
   const submit = async (e) => {
     e.preventDefault();
-    if (isReimbursement && receipts.length === 0 && existingReceipts === 0) {
+    if (reviewing) {
+      if (!resubmitNote.trim()) { toast.error('Say why you changed it; the requester reads this.'); return; }
+    } else if (isReimbursement && receipts.length === 0 && existingReceipts === 0) {
       toast.error('A reimbursement needs the receipt. Add it under Receipt before submitting.');
       return;
     }
@@ -244,7 +251,7 @@ const MarketingFormPage = () => {
       const payload = {
         ...f,
         target_attendees: f.target_attendees === '' ? '' : Number(f.target_attendees),
-        ...(opts?.locked_department ? { department: opts.locked_department.department } : {}),
+        ...(lockedDept ? { department: lockedDept.department } : {}),
         personnel_in_charge: undefined, // the server fills in the requester
         personnel_included: included,
         // Dec 7, 2026: each client with the amount and commitment date the requester commits it to.
@@ -255,6 +262,13 @@ const MarketingFormPage = () => {
         roi_returns_pct: returnsPct === '' ? 0 : returnsPct,
         total_requested: Number(f.total_requested)
       };
+      if (reviewing) {
+        await client.put(`/api/marketing/${editId}/head-edit`, { ...payload, edit_note: resubmitNote.trim() });
+        toast.success(`${existing.ma.number} updated. The requester is told what changed and why. Approve or return it on the MKTG page.`, { duration: 8000 });
+        draft.clear();
+        navigate(`/marketing/${editId}`);
+        return;
+      }
       const { data } = editing
         ? await client.put(`/api/marketing/${editId}/resubmit`, { ...payload, resubmit_note: resubmitNote.trim() || undefined })
         : await client.post('/api/marketing', payload);
@@ -274,17 +288,17 @@ const MarketingFormPage = () => {
       draft.clear();
       navigate(`/marketing/${ma.id}`);
     } catch (err) {
-      toast.error(errText(err, editing ? 'Could not resubmit it.' : 'Could not submit it.'), { duration: 8000 });
+      toast.error(errText(err, reviewing ? 'Could not save the changes.' : editing ? 'Could not resubmit it.' : 'Could not submit it.'), { duration: 8000 });
     } finally {
       setBusy(false);
     }
   };
 
   if (editing && existingError) return <p className="p-6 text-sm text-red-700">Could not load this Marketing Activity.</p>;
-  if (editing && existing && !existing.can?.edit_and_resubmit) {
+  if (editing && existing && !(reviewing ? existing.my_step?.can_adjust_fund : existing.can?.edit_and_resubmit)) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-6 text-sm">
-        <p>{existing.ma.number} is not waiting for your changes, so it cannot be edited now.</p>
+        <p>{existing.ma.number} {reviewing ? 'is not waiting on your approval as Head' : 'is not waiting for your changes'}, so it cannot be edited now.</p>
         <Link to={`/marketing/${editId}`} className="text-getmeds-blue hover:underline">Open {existing.ma.number}</Link>
       </div>
     );
@@ -295,9 +309,15 @@ const MarketingFormPage = () => {
   return (
     <form onSubmit={submit} className="max-w-4xl mx-auto px-4 py-6">
       <Link to={editing ? `/marketing/${editId}` : '/marketing'} className="text-xs text-getmeds-blue hover:underline">← {editing ? existing.ma.number : 'Marketing Activities'}</Link>
-      <h1 className="text-2xl font-semibold text-ink-primary mt-1">{editing ? `Edit and resubmit ${existing.ma.number}` : 'New Marketing Activity'}</h1>
+      <h1 className="text-2xl font-semibold text-ink-primary mt-1">{reviewing ? `Edit ${existing.ma.number} as ${existing.my_step?.label || 'Head'}` : editing ? `Edit and resubmit ${existing.ma.number}` : 'New Marketing Activity'}</h1>
       <DraftBanner draft={draft} className="mt-3" />
-      {editing ? (
+      {reviewing ? (
+        <div className="mt-3 rounded-xl border-2 border-sky-300 bg-sky-50 px-4 py-3 text-sm text-sky-950">
+          <p className="font-semibold">You&apos;re editing {existing.ma.requester?.name || 'the requester'}&apos;s request as {existing.my_step?.label || 'Head'}.</p>
+          <p className="mt-1 text-xs">Change what needs changing and say why at the bottom. The requester is told what changed and why, and it shows in the history.
+            The Department and payment details stay the requester&apos;s. Then approve or return it on the MKTG page.</p>
+        </div>
+      ) : editing ? (
         <div className="mt-3 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3">
           <p className="text-sm font-semibold text-amber-900">What to fix{existing.ma.returned_by_label ? ` (${existing.ma.returned_by_label})` : ''}</p>
           <p className="mt-1 text-sm text-amber-950">“{existing.ma.return_note}”</p>
@@ -312,10 +332,10 @@ const MarketingFormPage = () => {
       <Section title="Requesting personnel & department">
         <div className="grid sm:grid-cols-3 gap-4">
           {/* Dec 6, 2026: a team with its Department set (Marketing approvers → mapping) files under it, locked. */}
-          <Field title="Department" required hint={opts?.locked_department ? `Set for ${opts.locked_department.team} by Admin.` : undefined}>
-            {opts?.locked_department ? (
+          <Field title="Department" required hint={lockedDept ? `Set for ${lockedDept.team} by Admin.` : undefined}>
+            {lockedDept ? (
               <div className={`${input} bg-slate-50 text-ink-primary flex items-center justify-between`} aria-label="Department (set for your team)">
-                <span>{opts.locked_department.department}</span>
+                <span>{lockedDept.department}</span>
                 <span className="text-[10.5px] font-semibold uppercase tracking-wide text-ink-secondary">Locked</span>
               </div>
             ) : (
@@ -442,6 +462,8 @@ const MarketingFormPage = () => {
       </Section>
 
       <Section title="Payment">
+        <fieldset disabled={reviewing} className={reviewing ? 'opacity-70' : ''}>
+        {reviewing && <p className="mb-2 text-xs text-ink-secondary">The requester&apos;s payment details; they can&apos;t be changed here.</p>}
         <span className={label}>What is the fund for?<span className="text-red-600"> *</span></span>
         <div role="radiogroup" aria-label="What is the fund for" className="grid sm:grid-cols-3 gap-2">
           {[['cash_advance', 'Cash advance', Wallet, 'Released before the activity; liquidated with receipts after.'],
@@ -485,6 +507,8 @@ const MarketingFormPage = () => {
           <DocPicker className="mt-4" title="Receipt" required icon={ReceiptText} files={receipts} setFiles={setReceipts} existing={existingReceipts}
             hint="Required for a reimbursement: Finance pays it back against the receipt." />
         )}
+        </fieldset>
+        {!reviewing && (
         <div className="mt-3">
           <span className={label}>Attachments (optional)</span>
           <label className="inline-flex items-center gap-1.5 cursor-pointer rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-ink-secondary hover:bg-slate-50">
@@ -502,11 +526,13 @@ const MarketingFormPage = () => {
             </ul>
           )}
         </div>
+        )}
       </Section>
 
       {editing && (
-        <Section title="What did you change?">
-          <Field title="Note for the approvers (optional)" hint="Saved in the history, so everyone can see what was fixed.">
+        <Section title={reviewing ? 'Why are you changing it?' : 'What did you change?'}>
+          <Field title={reviewing ? 'Reason (required)' : 'Note for the approvers (optional)'} required={reviewing}
+            hint={reviewing ? 'The requester reads this; it is saved in the history with the list of what changed.' : 'Saved in the history, so everyone can see what was fixed.'}>
             <textarea rows={2} className={input} value={resubmitNote} onChange={(e) => setResubmitNote(e.target.value)} maxLength={1000} />
           </Field>
         </Section>
@@ -515,7 +541,7 @@ const MarketingFormPage = () => {
       <div className="mt-5 flex justify-end gap-2">
         <Link to={editing ? `/marketing/${editId}` : '/marketing'} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-ink-secondary">Cancel</Link>
         <button type="submit" disabled={busy} className="inline-flex items-center gap-2 rounded-lg bg-getmeds-blue px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
-          {busy && <Loader2 className="w-4 h-4 animate-spin" />} {editing ? 'Resubmit for approval' : 'Submit for approval'}
+          {busy && <Loader2 className="w-4 h-4 animate-spin" />} {reviewing ? 'Save changes' : editing ? 'Resubmit for approval' : 'Submit for approval'}
         </button>
       </div>
     </form>

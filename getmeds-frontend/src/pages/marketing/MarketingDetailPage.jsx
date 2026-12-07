@@ -71,6 +71,12 @@ function DecidePanel({ maId, step, fund, onDone }) {
       {step.for_head
         ? <p className="mt-1 text-sm text-ink-secondary">You decide this for <b>{step.for_head}</b> as their assistant (<b>{step.label}</b>). It is recorded as yours, for {step.for_head}, and they are told.</p>
         : <p className="mt-1 text-sm text-ink-secondary">You approve this as <b>{step.label}</b>. You can decide here or from the email; whichever comes first counts.</p>}
+      {/* Dec 7, 2026 (Van): the Head can edit the request itself (with the reason) before deciding. */}
+      {step.can_adjust_fund && (
+        <Link to={`/marketing/${maId}/review`} className="mt-2 inline-flex items-center gap-1 text-xs font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
+          Edit the request details…
+        </Link>
+      )}
       <DecisionControls busy={decide.isPending} canAdjustFund={step.can_adjust_fund} fund={fund}
         onDecide={(decision, note, amount) => decide.mutateAsync({ decision, note, amount }).catch(() => {})} />
     </section>
@@ -94,6 +100,7 @@ const ACTION_TEXT = {
   liquidation_returned: ['Liquidation returned by Finance', 'text-amber-700'],
   liquidation_posted: ['Liquidation posted to Zoho · closed', 'text-emerald-700'],
   fund_changed: ['Fund changed on approval', 'text-sky-700'],
+  edited_by_approver: ['Request edited by the approver', 'text-sky-700'],
   targets_tagged: ['Target clients changed', 'text-slate-600']
 };
 function HistoryList({ events }) {

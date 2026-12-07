@@ -36,6 +36,8 @@ exports.romiPreview = wrap((req) => svc.romiPreview(req.user, body(req)));
 exports.recordActuals = wrap((req) => svc.recordActuals(req.user, id(req), body(req)));
 // Dec 5, 2026: tag the target clients (hospitals, doctors …) from Customers.
 exports.setTargets = wrap((req) => svc.setTargets(req.user, id(req), body(req)));
+// Dec 7, 2026: the Head edits the request while it waits on them, with the reason.
+exports.headEdit = wrap((req) => svc.headEdit(req.user, id(req), body(req)));
 // Dec 7, 2026: how long after the activity a client's commitment date falls (per department).
 exports.commitmentSettings = wrap(() => svc.commitmentSettings());
 exports.setCommitmentMonths = wrap((req) => svc.setCommitmentMonths(req.user, body(req)));

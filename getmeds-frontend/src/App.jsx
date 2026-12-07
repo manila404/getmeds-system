@@ -377,6 +377,7 @@ function App() {
               <Route path="/marketing/client-targets" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><ClientTargetsPage /></ProtectedRoute>} />
               <Route path="/marketing/new" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin']}><MarketingFormPage /></ProtectedRoute>} />
               {/* Dec 4, 2026: the requester edits a returned MA and resubmits it (the server checks it is theirs and returned). */}
+              <Route path="/marketing/:id/review" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><MarketingFormPage /></ProtectedRoute>} />
               <Route path="/marketing/:id/edit" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin']}><MarketingFormPage /></ProtectedRoute>} />
               <Route path="/marketing/:id" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><MarketingDetailPage /></ProtectedRoute>} />
               <Route path="/admin/marketing-approvers" element={<ProtectedRoute allowedRoles={['admin']}><MarketingApproversPage /></ProtectedRoute>} />

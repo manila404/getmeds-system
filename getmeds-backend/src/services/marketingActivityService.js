@@ -1263,7 +1263,7 @@ async function activateStep(stepId) {
  * Move to the next waiting step, or to Finance when none is left. Runs inside the caller's
  * transaction; the emails go out after it commits.
  */
-async function advance(maId) {
+async function advance(maId, by = null) {
   const next = await db.prepare(
     `SELECT * FROM ma_approval_steps WHERE ma_id = ? AND status = 'waiting'
         AND round = (SELECT m.round FROM ma_requests m WHERE m.id = ?) ORDER BY step_order LIMIT 1`
@@ -1281,7 +1281,8 @@ async function advance(maId) {
   await db.prepare("UPDATE ma_requests SET status = 'for_finance', updated_at = ? WHERE id = ?").run(nowIso(), maId);
   db.afterCommit(async () => {
     const ma = await loadMa(maId);
-    await tellRequester(ma, `${mktgNo(ma.ma_number)} is fully approved`, `${mktgNo(ma.ma_number)} (${ma.title}) is fully approved and is now with Finance for release.`);
+    await tellRequester(ma, `${mktgNo(ma.ma_number)} is fully approved`,
+      `${mktgNo(ma.ma_number)} (${ma.title}) is fully approved${by ? ` (last: ${by})` : ''} and is now with Finance for release of ${peso(ma.total_requested)}.`);
     await tellFinance(ma, `To release: ${mktgNo(ma.ma_number)} · ${peso(ma.total_requested)}`,
       `${mktgNo(ma.ma_number)} (${ma.title}, ${ma.department}) is approved. Release ${peso(ma.total_requested)} and post the advance journal.`);
   });
@@ -1548,6 +1549,77 @@ async function adjustFund(maId, step, amount, text, actor) {
     `${step.approver_name || step.label} approved ${mktgNo(ma.ma_number)} at ${peso(amount)} instead of the ${peso(from)} requested: ${text}${ma.target_customers ? ' Your target clients\' amounts were adjusted to match.' : ''}`));
 }
 
+/**
+ * Dec 7, 2026 (Van): the Head edits the request itself while it waits on them (in Getmeds), saying
+ * why. Everything on the form except the Department and the payment details (the requester's).
+ * The change is in the history field by field, the requester is told, and the Head then approves
+ * (or returns) as usual. A changed fund keeps the amount first requested, as on approval.
+ */
+const EDIT_FIELDS = [
+  ['title', 'Title'], ['purpose', 'Purpose'], ['description', 'Description'], ['area', 'Area'], ['date_needed', 'Date needed'],
+  ['activity_types', 'Type of activity', true], ['personnel_included', 'Personnel included'], ['target_client', 'Target client / group'],
+  ['target_location', 'Target location'], ['target_attendees', 'Target attendees'], ['start_date', 'Start date'], ['end_date', 'End date'],
+  ['total_requested', 'Fund'], ['roi_items', 'Expected return products', true], ['roi_returns_pct', 'Expected returns %'],
+  ['roi_remarks', 'ROI remarks'], ['target_customers', 'Target clients', true]
+];
+const same = (a, b) => String(a ?? '') === String(b ?? '');
+// ROI rows carry a price/cost snapshot taken at filing: compare what was typed, not the snapshot.
+const roiKey = (rows) => (rows || []).map((r) => [r.product, r.product_id || null, Number(r.price ?? NaN), Number(r.qty ?? NaN), Number(r.discount_pct || 0)]);
+const sameJson = (k, a, b) => (k === 'roi_items'
+  ? JSON.stringify(roiKey(json(a, []))) === JSON.stringify(roiKey(b))
+  : JSON.stringify(json(a, [])) === JSON.stringify(b ?? []));
+
+async function headEdit(user, id, body) {
+  const ma = await loadMa(id);
+  await assertCanView(user, ma);
+  const who = await approverIdentity(user);
+  const step = myPendingStep(user, await stepsOf(ma.id, ma.round), ma, who);
+  if (!step || !(await canAdjustFund({ ...step, ma_id: ma.id, round: ma.round }))) {
+    fail(403, 'FORBIDDEN', 'Only the Head edits the request, while it waits on their approval.');
+  }
+  const why = str((body || {}).edit_note, 1000);
+  if (!why) fail(400, 'VALIDATION_ERROR', 'Say why you changed it; the requester reads this.');
+  const f = await validateForm({
+    ...body, department: ma.department, request_type: ma.request_type, bank_account_name: ma.bank_account_name,
+    bank_account_number: ma.bank_account_number, bank_name: ma.bank_name, bank_details: ma.bank_details
+  });
+  const changed = [];
+  for (const [k, label, isJson] of EDIT_FIELDS) {
+    const before = ma[k];
+    const after = f[k];
+    if (isJson ? sameJson(k, before, after) : (k === 'total_requested' || k === 'roi_returns_pct' ? Number(before) === Number(after) : same(before, after))) continue;
+    changed.push(k === 'total_requested' ? `Fund (${peso(before)} → ${peso(after)})` : label);
+  }
+  if (!changed.length) fail(400, 'NOTHING_CHANGED', 'Nothing was changed.');
+  const forHead = headOfStep(step, user, who);
+  const actor = forHead ? { id: user.id, name: `${user.name} for ${forHead.name}` } : actorOf(user);
+  const fundChanged = Number(ma.total_requested) !== Number(f.total_requested);
+  await db.transaction(async () => {
+    const r = await db.prepare(
+      `UPDATE ma_requests SET area = ?, date_needed = ?, activity_types = ?, title = ?, purpose = ?, description = ?, personnel_included = ?,
+              target_client = ?, target_location = ?, target_attendees = ?, start_date = ?, end_date = ?, roi_items = ?, roi_remarks = ?,
+              roi_returns_pct = ?, target_customers = ?,
+              original_requested = CASE WHEN ? THEN COALESCE(original_requested, total_requested) ELSE original_requested END,
+              fund_change_note = CASE WHEN ? THEN ? ELSE fund_change_note END,
+              fund_changed_by = CASE WHEN ? THEN ? ELSE fund_changed_by END,
+              total_requested = ?, updated_at = ?
+        WHERE id = ? AND status = 'pending_approval' AND round = ?`
+    ).run(
+      f.area, f.date_needed, JSON.stringify(f.activity_types), f.title, f.purpose, f.description, f.personnel_included,
+      f.target_client, f.target_location, f.target_attendees, f.start_date, f.end_date,
+      sameJson('roi_items', ma.roi_items, f.roi_items) ? ma.roi_items : JSON.stringify(f.roi_items), f.roi_remarks, // unchanged rows keep their snapshot
+      f.roi_returns_pct, JSON.stringify(f.target_customers),
+      fundChanged, fundChanged, why, fundChanged, `${actor.name} (${step.label})`,
+      f.total_requested, nowIso(), ma.id, ma.round
+    );
+    if (r.changes !== 1) fail(409, 'CLOSED', 'It is no longer waiting for approval.');
+    await logEvent(ma.id, 'edited_by_approver', { actor, label: step.label, note: `Changed: ${changed.join(', ')}. Why: ${why}` });
+    db.afterCommit(() => tellRequester(ma, `${mktgNo(ma.ma_number)} was edited by ${step.label}`,
+      `${actor.name} (${step.label}) edited ${mktgNo(ma.ma_number)} (${f.title}). Changed: ${changed.join(', ')}. Why: ${why}`));
+  })();
+  return detail(user, ma.id);
+}
+
 async function decide(token, { decision, note, ip, approved_amount: approvedAmount }) {
   const text = checkDecision(decision, note);
   const step = await stepByToken(token);
@@ -1638,13 +1710,13 @@ async function afterDecision(step, decision, text, { actor, via }) {
         `${mktgNo(ma.ma_number)} (${ma.title}) was rejected by ${step.approver_name || step.approver_email} (${step.label}): ${text}`);
     });
   } else {
-    const status = await advance(step.ma_id);
+    const status = await advance(step.ma_id, `${actor.name || step.approver_name || step.label}, ${step.label}${text ? `: "${text}"` : ''}`);
     if (status === 'pending_approval') {
       db.afterCommit(async () => {
         const ma = await loadMa(step.ma_id);
         const next = await db.prepare("SELECT label, approver_name FROM ma_approval_steps WHERE ma_id = ? AND status = 'pending' ORDER BY step_order LIMIT 1").get(ma.id);
         await tellRequester(ma, `${mktgNo(ma.ma_number)}: approved by ${step.approver_name || step.label}`,
-          `${mktgNo(ma.ma_number)} was approved by ${step.approver_name || step.approver_email} (${step.label}). Next: ${next ? `${next.label}, ${next.approver_name || ''}` : 'Finance'}.`);
+          `${mktgNo(ma.ma_number)} was approved by ${actor.name || step.approver_name || step.approver_email} (${step.label})${text ? `: "${text}"` : ''}. Next: ${next ? `${next.label}, ${next.approver_name || ''}` : 'Finance'}.`);
       });
     }
   }
@@ -2119,6 +2191,9 @@ async function setTargets(user, id, body) {
   await db.transaction(async () => {
     await db.prepare('UPDATE ma_requests SET target_customers = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(targets), nowIso(), ma.id);
     await logEvent(ma.id, 'targets_tagged', { actor: actorOf(user), label: roleLabel(user), note: `Target clients: ${names(targets)} (was: ${names(before)})` });
+    if (user.id !== ma.requester_id) {
+      db.afterCommit(() => tellRequester(ma, `${mktgNo(ma.ma_number)}: target clients changed`, `${user.name} changed the target clients of ${mktgNo(ma.ma_number)}: ${names(targets)}.`));
+    }
   })();
   return detail(user, ma.id);
 }
@@ -2190,6 +2265,8 @@ async function rerouteOne(ma) {
     });
     await advance(ma.id);
   })();
+  await tellRequester(ma, `${mktgNo(ma.ma_number)}: approvers updated`,
+    `The approvers of ${mktgNo(ma.ma_number)} (${ma.title}) changed after a team change. Now: ${now}.`);
   console.log(`[MA] ${mktgNo(ma.ma_number)} re-routed after a team change. Was: ${was}. Now: ${now}.`);
   return { id: ma.id, number: mktgNo(ma.ma_number), was, now };
 }
@@ -2238,6 +2315,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute, setTargets, setTeamDepartment, targetCheck, clientTargets, commitmentSettings, setCommitmentMonths,
+  runReminders, rerouteOpen, scheduleReroute, setTargets, headEdit, setTeamDepartment, targetCheck, clientTargets, commitmentSettings, setCommitmentMonths,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

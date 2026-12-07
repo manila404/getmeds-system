@@ -1026,6 +1026,42 @@ describe('Marketing Activities', () => {
     }
   });
 
+  // Dec 7, 2026: the Head edits the request while it waits on them; the requester is told every step.
+  it('lets the Head edit the request with a reason, field by field in the history, and tells the requester', async () => {
+    const hash = (await db.prepare("SELECT password_hash FROM users WHERE email = 'medrep@getmeds.ph'").get()).password_hash;
+    const vid = (await db.prepare("INSERT INTO users (name, email, password_hash, role, approval_status) VALUES ('Vanessa Escalderon', 'vanessa@example.com', ?, 'team_lead', 'approved')").run(hash)).lastInsertRowid;
+    try {
+      const head = await loginAs('vanessa@example.com');
+      const res = await file();
+      const id = res.body.data.ma.id;
+      const body = { ...FORM, title: 'Breakfast, smaller', total_requested: 12000, particulars: [], edit_note: 'Smaller group.' };
+      // Not their turn yet (the Team Lead decides first).
+      expect((await request(app).put(`/api/marketing/${id}/head-edit`).set(auth(head)).send(body)).status).toBe(403);
+      const tlToken = tokenFor('tl.ma@getmeds.ph');
+      mails.length = 0;
+      expect((await approve(tlToken, 'Fine by me')).status).toBe(200);
+      expect(mails.some((m) => m.to === 'medrep@getmeds.ph' && /approved by .*: "Fine by me"/.test(m.text))).toBe(true);
+
+      const view = (await request(app).get(`/api/marketing/${id}`).set(auth(head))).body.data;
+      expect(view.my_step).toMatchObject({ label: 'Head', can_adjust_fund: true });
+      expect((await request(app).put(`/api/marketing/${id}/head-edit`).set(auth(head)).send({ ...body, edit_note: '' })).status).toBe(400);
+      // The Team Lead (not the Head) cannot.
+      const ed = await request(app).put(`/api/marketing/${id}/head-edit`).set(auth(head)).send(body);
+      expect(ed.status).toBe(200);
+      expect(ed.body.data.ma).toMatchObject({ title: 'Breakfast, smaller', total_requested: 12000, original_requested: 18000, status: 'pending_approval' });
+      const ev = ed.body.data.history.find((e) => e.action === 'edited_by_approver');
+      expect(ev.note).toBe('Changed: Title, Fund (₱18,000.00 → ₱12,000.00). Why: Smaller group.');
+      expect(mails.some((m) => m.to === 'medrep@getmeds.ph' && /edited by Head/.test(m.subject))).toBe(true);
+      // Nothing changed → said so.
+      expect((await request(app).put(`/api/marketing/${id}/head-edit`).set(auth(head)).send(body)).body.error.code).toBe('NOTHING_CHANGED');
+    } finally {
+      await db.prepare('UPDATE ma_approval_steps SET approver_user_id = NULL WHERE approver_user_id = ?').run(vid);
+      await db.prepare('UPDATE ma_events SET actor_user_id = NULL WHERE actor_user_id = ?').run(vid);
+      await db.prepare('DELETE FROM notifications WHERE recipient_id = ?').run(vid);
+      await db.prepare('DELETE FROM users WHERE id = ?').run(vid);
+    }
+  });
+
   it('sets each client’s commitment date from the end date and the Department’s months (3 by default)', async () => {
     const c1 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Months Test', 'credit', 'hospital')").run()).lastInsertRowid;
     try {
