@@ -64,10 +64,23 @@ function groupItemsByInvoicingFrom(items, orderInvoicingFrom) {
     }
   }
 
+  // Dec 7, 2026: if every line item was overridden to the other entity (0 items
+  // left for the header's entity), promote that entity to be the single primary
+  // instead of attempting a 0-item primary SO that Zoho rejects.
+  if (primaryItems.length === 0 && splitItems.length > 0) {
+    return {
+      primaryItems: splitItems,
+      splitItems: null,
+      splitInvoicingFrom: null,
+      primaryInvoicingFrom: splitInvoicingFrom
+    };
+  }
+
   return {
     primaryItems,
     splitItems: splitItems.length ? splitItems : null,
-    splitInvoicingFrom: splitItems.length ? splitInvoicingFrom : null
+    splitInvoicingFrom: splitItems.length ? splitInvoicingFrom : null,
+    primaryInvoicingFrom: orderInvoicingFrom || null
   };
 }
 

@@ -512,10 +512,12 @@ exports.getRecent = async (req, res, next) => {
       ) dr ON TRUE
       LEFT JOIN users du ON du.id = dr.dispatched_by`;
 
+    const hasAnyZohoSo = '(o.zoho_so_id IS NOT NULL OR EXISTS (SELECT 1 FROM order_split_sales_orders s WHERE s.order_id = o.id AND s.zoho_so_id IS NOT NULL))';
+
     // One array argument each: see db/pg.js's flatten().
     const drafts = await db.prepare(`
       SELECT ${columns} ${from}
-       WHERE o.status = 'ready_for_finance_verified' AND o.zoho_so_id IS NOT NULL
+       WHERE o.status = 'ready_for_finance_verified' AND ${hasAnyZohoSo}
          AND NOT (${importedSql('o')})${scopeAnd}${whAnd}${today ? ' AND o.created_at >= ?' : ''}
        ORDER BY o.created_at DESC
        LIMIT ${listLimit}
@@ -530,7 +532,7 @@ exports.getRecent = async (req, res, next) => {
          ORDER BY fe.id DESC LIMIT 1
       ) fv ON TRUE
        WHERE o.status = ANY(?)
-         AND o.zoho_so_id IS NOT NULL
+         AND ${hasAnyZohoSo}
          AND NOT (${importedSql('o')})${scopeAnd}${whAnd}${today ? ' AND fv.finance_confirmed_at >= ?' : ''}
        ORDER BY (CASE WHEN dc.delivery_confirmed_at IS NULL THEN 0 ELSE 1 END), COALESCE(fv.finance_confirmed_at, o.updated_at) DESC
        LIMIT ${listLimit}

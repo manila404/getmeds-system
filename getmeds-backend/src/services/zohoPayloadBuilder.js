@@ -53,6 +53,7 @@ async function buildZohoSalesOrderPayload(orderId, { items: itemsOverride, invoi
   // (SO-68791 briefly showed CarboGet 450 that belongs on SO-68792). An order
   // with no split has no split lines, so its payload is unchanged.
   let primarySlice = false;
+  let primaryInvoicingFrom = order.invoicing_from;
   let items = itemsOverride;
   if (!items) {
     const allItems = await db.prepare(`
@@ -63,6 +64,7 @@ async function buildZohoSalesOrderPayload(orderId, { items: itemsOverride, invoi
     `).all(orderId);
     const grouped = groupItemsByInvoicingFrom(allItems, order.invoicing_from);
     primarySlice = Boolean(grouped.splitItems);
+    primaryInvoicingFrom = grouped.primaryInvoicingFrom || order.invoicing_from;
     items = grouped.primaryItems;
   }
 
@@ -85,7 +87,7 @@ async function buildZohoSalesOrderPayload(orderId, { items: itemsOverride, invoi
     items,
     doctor_name: order.intake_doctor,
     order_source: order.intake_source,
-    invoicing_from: invoicingFromOverride || order.invoicing_from,
+    invoicing_from: invoicingFromOverride || primaryInvoicingFrom,
     // Sep 2, 2026: the Salesperson of the MedRep who owns the order. Read
     // fresh here like everything else in this function — if the rep's
     // division or display name was corrected after the failed sync, the

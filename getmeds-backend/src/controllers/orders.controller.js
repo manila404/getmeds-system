@@ -2723,7 +2723,8 @@ exports.create = async (req, res, next) => {
     // invoicing_from entity — see services/orderSplitService.js. splitItems
     // is null for every order that doesn't do this (still the overwhelming
     // default), and primaryItems is then just resolvedItems unchanged.
-    const { primaryItems, splitItems, splitInvoicingFrom } = groupItemsByInvoicingFrom(resolvedItems, clean(invoicing_from));
+    const { primaryItems, splitItems, splitInvoicingFrom, primaryInvoicingFrom } = groupItemsByInvoicingFrom(resolvedItems, clean(invoicing_from));
+    const effectiveInvoicingFrom = primaryInvoicingFrom || clean(invoicing_from);
 
     // 1. Generate unique Getmeds Order ID (GM-YYYYMMDD-XXXX)
     const getmedsOrderId = await generateOrderId();
@@ -2863,7 +2864,7 @@ exports.create = async (req, res, next) => {
       // cf_invoicing_from configured (not a separate Zoho organization, as
       // ZOHO_SALES_ORDER_FIELD_MAPPING.md previously assumed before this
       // was checked live).
-      invoicing_from: clean(invoicing_from),
+      invoicing_from: effectiveInvoicingFrom,
       // Sep 2, 2026: the ordering MedRep's own Salesperson —
       // "<division> | <display name>" from their sign-up, generated in the
       // database (users.salesperson).
@@ -3031,7 +3032,7 @@ exports.create = async (req, res, next) => {
         clean(delivery_method),
         clean(terms),
         clean(payment_terms),
-        clean(invoicing_from),
+        effectiveInvoicingFrom,
         clean(no_payment_proof_reason),
         clean(no_payment_proof_note),
         clean(no_rx_reason),
@@ -3428,7 +3429,12 @@ async function syncOrderToZohoAndFinalize({ order, items, getmedsOrderId, pipeli
   // invoicing_from entity — see services/orderSplitService.js. Same
   // grouping create() does; splitItems is null for every order that
   // doesn't do this.
-  const { primaryItems, splitItems, splitInvoicingFrom } = groupItemsByInvoicingFrom(items, order.invoicing_from);
+  const { primaryItems, splitItems, splitInvoicingFrom, primaryInvoicingFrom } = groupItemsByInvoicingFrom(items, order.invoicing_from);
+  const effectiveInvoicingFrom = primaryInvoicingFrom || order.invoicing_from;
+  if (effectiveInvoicingFrom && effectiveInvoicingFrom !== order.invoicing_from) {
+    await db.prepare('UPDATE orders SET invoicing_from = ? WHERE id = ?').run(effectiveInvoicingFrom, order.id);
+    order.invoicing_from = effectiveInvoicingFrom;
+  }
 
   // Oct 27, 2026: push intake_tin to the Zoho contact before creating the
   // Sales Order — mirrors exactly what create() does at lines 2467–2487.
