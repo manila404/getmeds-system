@@ -109,7 +109,6 @@ const MarketingFormPage = () => {
   const [targets, setTargets] = useState([]);
   // Dec 7, 2026: while the fund is blank, the target clients' total sets it (÷ 10); typing a fund stops that.
   const [fundAuto, setFundAuto] = useState(!editing);
-  const commitment = useCommitmentDate(f.department, f.end_date);
   const setFundFromTargets = (cents) => {
     setF((s) => ({ ...s, total_requested: cents > 0 ? (Math.ceil(cents / 10) / 100).toFixed(2) : '' }));
   };
@@ -124,6 +123,8 @@ const MarketingFormPage = () => {
     personnel_included: '', target_client: '', target_location: '', target_attendees: '', start_date: '', end_date: '',
     roi_remarks: '', total_requested: '', request_type: 'cash_advance', bank_account_name: '', bank_account_number: '', bank_name: ''
   });
+  // Dec 7, 2026: the target clients' commitment date (end date + the Department's months).
+  const commitment = useCommitmentDate(f.department, f.end_date);
   const [types, setTypes] = useState([]);
   const [other, setOther] = useState('');
   const [roi, setRoi] = useState([{ product: '', price: '', qty: '' }]);
