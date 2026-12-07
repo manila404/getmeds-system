@@ -1011,6 +1011,30 @@ function resolveTargetSalesOrderForEntity({ order, splits = [], resolvedEntity }
   return { primaryEntity, splitTarget, targetSoId };
 }
 
+function mapZohoInvoiceBatchError(err) {
+  const msg = String(err?.message || '');
+  if (!msg) return null;
+  const emptyBatchMatch = msg.match(/batch number cannot be left empty(?:\s+for\s+item\s+["']([^"']+)["'])?/i);
+  if (emptyBatchMatch) {
+    const item = emptyBatchMatch[1];
+    return new DispatchBatchError(
+      422,
+      'BATCH_REQUIRED',
+      item
+        ? `Pick a batch for "${item}" first using Pick Batches, then try finalizing the Zoho Invoice again.`
+        : 'Pick a batch for every batch-tracked item first using Pick Batches, then try finalizing the Zoho Invoice again.'
+    );
+  }
+  if (/batch.*(?:not found|invalid|exceeds|insufficient|available|quantity|out_quantity)/i.test(msg)) {
+    return new DispatchBatchError(
+      422,
+      'BATCH_INVALID',
+      `Zoho rejected the picked batch: ${msg} Re-open Pick Batches to update the batch selection, then try again.`
+    );
+  }
+  return null;
+}
+
 async function finalizeZohoInvoiceForOrder({
   orderId,
   entityKey = null,
@@ -1121,15 +1145,21 @@ async function finalizeZohoInvoiceForOrder({
     if (existingInv) {
       invoice = existingInv;
     } else {
-      const created = await adapter.createInvoiceFromSalesOrder(so, {
-        date: zohoTodayDate(),
-        invoiceNumber: customInvoiceNumber,
-        doctorName: finalDoctor,
-        invoicingFrom,
-        orderSource: order.intake_source || null,
-        batchesBySoLineItemId
-      });
-      invoice = created.invoice;
+      try {
+        const created = await adapter.createInvoiceFromSalesOrder(so, {
+          date: zohoTodayDate(),
+          invoiceNumber: customInvoiceNumber,
+          doctorName: finalDoctor,
+          invoicingFrom,
+          orderSource: order.intake_source || null,
+          batchesBySoLineItemId
+        });
+        invoice = created.invoice;
+      } catch (err) {
+        const batchErr = mapZohoInvoiceBatchError(err);
+        if (batchErr) throw batchErr;
+        throw err;
+      }
     }
 
     if (!['sent', 'paid', 'overdue', 'partially_paid'].includes(String(invoice.status || '').toLowerCase())) {
@@ -1655,6 +1685,7 @@ module.exports = {
   reissueDeliveryReceipt,
   recordDrPrint,
   finalizeZohoInvoiceForOrder,
+  mapZohoInvoiceBatchError,
   shipInvoicedOrderInZoho,
   normalizeZohoDeliveryMethod,
   isTrackingExemptDeliveryMethod,
