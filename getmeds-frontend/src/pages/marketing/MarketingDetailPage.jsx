@@ -66,8 +66,11 @@ function DecidePanel({ maId, step, onDone }) {
   });
   return (
     <section className="rounded-xl border-2 border-amber-300 bg-amber-50/60 p-5 mt-4">
-      <h2 className="text-sm font-semibold text-ink-primary">Waiting for your approval</h2>
-      <p className="mt-1 text-sm text-ink-secondary">You approve this as <b>{step.label}</b>. You can decide here or from the email; whichever comes first counts.</p>
+      <h2 className="text-sm font-semibold text-ink-primary">{step.for_head ? `Waiting for ${step.for_head}'s approval` : 'Waiting for your approval'}</h2>
+      {/* Dec 7, 2026: a Head's assistant decides the Head's step; it is recorded as "you for the Head". */}
+      {step.for_head
+        ? <p className="mt-1 text-sm text-ink-secondary">You decide this for <b>{step.for_head}</b> as their assistant (<b>{step.label}</b>). It is recorded as yours, for {step.for_head}, and they are told.</p>
+        : <p className="mt-1 text-sm text-ink-secondary">You approve this as <b>{step.label}</b>. You can decide here or from the email; whichever comes first counts.</p>}
       <DecisionControls busy={decide.isPending} onDecide={(decision, note) => decide.mutateAsync({ decision, note }).catch(() => {})} />
     </section>
   );

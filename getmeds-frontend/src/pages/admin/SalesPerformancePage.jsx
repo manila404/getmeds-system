@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, ChevronLeft, ChevronRight, RefreshCw, AlertTriangle, CheckCircle2, Download } from 'lucide-react';
+import { Loader2, ChevronLeft, ChevronRight, RefreshCw, AlertTriangle, CheckCircle2, Download, ArrowRightLeft } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { useAuth } from '../../hooks/useAuth';
 import client from '../../api/client';
 
 /**
@@ -129,6 +131,27 @@ const SalesPerformancePage = () => {
   const [fresh, setFresh] = useState(0);
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const { user } = useAuth();
+  // Dec 7, 2026: territories still under a name Zoho no longer uses ("B&B | EAST AVE", now
+  // "RX | EAST AVE") take Zoho's current name, by Zoho's id; the old name stays as their alias so
+  // earlier months still count. Also done on every automatic Zoho sync; this is for "now".
+  const [syncing, setSyncing] = useState(false);
+  const syncNames = async () => {
+    setSyncing(true);
+    try {
+      const { changes } = (await client.post('/api/kpi/sales-performance/sync-zoho-names')).data.data;
+      const renamed = changes.filter((c) => c.status === 'renamed');
+      const clash = changes.filter((c) => c.status === 'clash');
+      if (!renamed.length && !clash.length) toast.success("Every Zoho name here is already Zoho's current one.");
+      if (renamed.length) toast.success(`${renamed.length} Zoho name${renamed.length === 1 ? '' : 's'} updated:\n${renamed.map((c) => `${c.from} → ${c.to}`).join('\n')}`, { duration: 12000 });
+      if (clash.length) toast.error(`Not changed (another territory already has the name):\n${clash.map((c) => `${c.from} → ${c.to}`).join('\n')}`, { duration: 15000 });
+      if (fresh) refetch(); else setFresh(1);
+    } catch (err) {
+      toast.error(err?.response?.data?.error?.message || 'Could not sync the Zoho names.');
+    } finally {
+      setSyncing(false);
+    }
+  };
   const period = range ? { from: range.from, to: range.to } : { month };
   const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     queryKey: ['sales-performance', period, fresh],
@@ -202,6 +225,12 @@ const SalesPerformancePage = () => {
           <button type="button" onClick={refresh} disabled={isFetching} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold disabled:opacity-50">
             <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} />Refresh
           </button>
+          {user?.role === 'admin' && (
+            <button type="button" onClick={syncNames} disabled={syncing} title="Give every territory Zoho's current Salesperson name (found by Zoho's id); the old name is kept so earlier months still count"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold disabled:opacity-50">
+              {syncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRightLeft className="w-4 h-4" />}Sync Zoho names
+            </button>
+          )}
           <button type="button" onClick={download} disabled={!rows.length || downloading} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-semibold disabled:opacity-50">
             {downloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}Excel
           </button>

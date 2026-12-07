@@ -86,6 +86,17 @@ router.patch('/team-structure/managers/:id', structure.updateManager);
 router.delete('/team-structure/managers/:id', structure.removeManager);
 router.post('/team-structure/approvers', structure.createApprover);
 router.delete('/team-structure/approvers/:id', structure.removeApprover);
+
+// Dec 7, 2026: a Head's assistants (Kate Cagoyong for Javed). services/headAssistantService.js.
+const headAssistants = require('../services/headAssistantService');
+const assistantRoute = (fn) => async (req, res, next) => {
+  try { res.json({ success: true, data: await fn(req) }); } catch (err) {
+    if (err instanceof headAssistants.AssistantError) return res.status(err.status).json({ success: false, error: { code: err.code, message: err.message } });
+    return next(err);
+  }
+};
+router.get('/head-assistants', assistantRoute(() => headAssistants.overview()));
+router.put('/head-assistants/:headId', assistantRoute((req) => headAssistants.setAssistants(req.user, req.params.headId, (req.body || {}).assistant_ids)));
 router.post('/team-structure/territories', structure.createTerritory);
 router.patch('/team-structure/territories/:id', structure.updateTerritory);
 router.delete('/team-structure/territories/:id', structure.removeTerritory);

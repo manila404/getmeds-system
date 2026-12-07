@@ -262,7 +262,9 @@ async function tellApprover(ma, step) {
     const account = await approverAccount(step);
     if (!account) return false;
     const requester = await db.prepare('SELECT name FROM users WHERE id = ?').get(ma.requester_id);
-    await inApp([account.id],
+    // Dec 7, 2026: the Head's assistants see it too (they can decide it for the Head).
+    const helpers = (await require('./headAssistantService').assistantsOf(account.id)).map((a) => a.id);
+    await inApp([account.id, ...helpers],
       `Approval needed (${step.label}): ${mktgNo(ma.ma_number)} · ${ma.title} · ${peso(ma.total_requested)}, from ${requester ? requester.name : 'a requester'}.`,
       ma.id, 'MA_APPROVAL');
     return true;
@@ -272,11 +274,32 @@ async function tellApprover(ma, step) {
   }
 }
 
+/**
+ * Dec 7, 2026: who this user approves as: themselves, and every Head they assist (Kate for Javed,
+ * services/headAssistantService.js). { ids, emails, heads }.
+ */
+async function approverIdentity(user) {
+  const heads = await require('./headAssistantService').headsOf(user.id);
+  return {
+    ids: [user.id, ...heads.map((h) => h.id)],
+    emails: [lower(user.email), ...heads.map((h) => lower(h.email))].filter(Boolean),
+    heads
+  };
+}
+const stepIsFor = (s, who) => (s.approver_user_id && who.ids.includes(s.approver_user_id)) || (s.approver_email && who.emails.includes(lower(s.approver_email)));
+/** The Head a step is for, when the user decides it as their assistant; null when it is their own. */
+const headOfStep = (s, user, who) => {
+  if ((s.approver_user_id && s.approver_user_id === user.id) || (s.approver_email && lower(s.approver_email) === lower(user.email))) return null;
+  return who.heads.find((h) => h.id === s.approver_user_id || (s.approver_email && lower(h.email) === lower(s.approver_email))) || null;
+};
+/** SQL: a step (alias s) waiting on this identity. */
+const STEP_FOR = '(s.approver_user_id = ANY(?) OR lower(s.approver_email) = ANY(?))';
+
 /** The step waiting on this signed-in user now, if any (by account, or by the email the step names). */
-function myPendingStep(user, steps, ma) {
+function myPendingStep(user, steps, ma, who = null) {
   if (!user || ma.status !== 'pending_approval') return null;
-  return steps.find((s) => s.status === 'pending' &&
-    ((s.approver_user_id && s.approver_user_id === user.id) || (s.approver_email && lower(s.approver_email) === lower(user.email)))) || null;
+  const id = who || { ids: [user.id], emails: [lower(user.email)], heads: [] };
+  return steps.find((s) => s.status === 'pending' && stepIsFor(s, id)) || null;
 }
 
 // ─── Loading and shaping ────────────────────────────────────────────────────
@@ -326,9 +349,10 @@ const actorOf = (user) => ({ id: user.id, name: user.name || user.email });
 const roleLabel = (user) => ({ finance: 'Finance', admin: 'Admin', management: 'Management', team_lead: 'Team Lead', medrep: 'MedRep' }[role(user)] || role(user));
 
 async function isApproverOf(user, maId) {
+  const who = await approverIdentity(user);
   const r = await db.prepare(
-    'SELECT 1 AS ok FROM ma_approval_steps WHERE ma_id = ? AND (approver_user_id = ? OR lower(approver_email) = ?) LIMIT 1'
-  ).get(maId, user.id, lower(user.email));
+    `SELECT 1 AS ok FROM ma_approval_steps s WHERE s.ma_id = ? AND ${STEP_FOR} LIMIT 1`
+  ).get(maId, who.ids, who.emails);
   return Boolean(r);
 }
 
@@ -361,7 +385,9 @@ async function detail(user, id) {
   const r = role(user);
   const level = await romiLevel(user, ma);
   const mine = canActAsRequester(user, ma);
-  const myStep = myPendingStep(user, steps, ma);
+  const who = await approverIdentity(user);
+  const myStep = myPendingStep(user, steps, ma, who);
+  const actingFor = myStep ? headOfStep(myStep, user, who) : null;
   const liqOpen = ma.status === 'advance_posted' && (!liq || liq.status === 'returned');
   const today = manilaDate();
   return {
@@ -387,7 +413,7 @@ async function detail(user, id) {
     // Dec 4, 2026: the same shape as an order's trail, drawn by the order page's OrderPipeline.
     timeline: timelineOf(ma, steps, history, liq, requester),
     // The step this viewer decides now, on screen (the same decision as the emailed link).
-    my_step: myStep ? { step_order: myStep.step_order, label: myStep.label } : null,
+    my_step: myStep ? { step_order: myStep.step_order, label: myStep.label, for_head: actingFor ? actingFor.name : null } : null,
     can: {
       decide: Boolean(myStep),
       // Dec 4, 2026: returned for revision → the requester edits and resubmits (or withdraws).
@@ -613,9 +639,10 @@ async function withFigures(items) {
 /** Who may see what (constants COST_ROLES): full, approver or basic. */
 async function romiLevel(user, ma) {
   if (C.COST_ROLES.includes(role(user))) return 'full';
+  const who = await approverIdentity(user);
   const isApprover = await db.prepare(
-    'SELECT 1 FROM ma_approval_steps WHERE ma_id = ? AND (approver_user_id = ? OR lower(approver_email) = ?) LIMIT 1'
-  ).get(ma.id, user.id, lower(user.email));
+    `SELECT 1 FROM ma_approval_steps s WHERE s.ma_id = ? AND ${STEP_FOR} LIMIT 1`
+  ).get(ma.id, who.ids, who.emails);
   return isApprover ? 'approver' : 'basic';
 }
 
@@ -732,7 +759,7 @@ const LIST_COLS = `
      WHERE s.ma_id = m.id AND s.status = 'pending' ORDER BY s.step_order LIMIT 1) AS waiting_on`;
 
 const WAITING_ON_ME = `EXISTS (SELECT 1 FROM ma_approval_steps s WHERE s.ma_id = m.id AND s.status = 'pending'
-  AND (s.approver_user_id = ? OR lower(s.approver_email) = ?))`;
+  AND (s.approver_user_id = ANY(?) OR lower(s.approver_email) = ANY(?)))`;
 
 /** How many Marketing Activities wait on this user's decision now (the menu's badge). */
 /**
@@ -756,8 +783,14 @@ async function liveStamp() {
 async function waitingCount(user) {
   const r = await db.prepare(
     `SELECT COUNT(*) AS n FROM ma_requests m WHERE m.status = 'pending_approval' AND ${WAITING_ON_ME}`
-  ).get(user.id, lower(user.email));
+  ).get(...(await whoParams(user)));
   return { count: Number(r ? r.n : 0) };
+}
+
+/** [ids, emails] of approverIdentity, as query parameters. */
+async function whoParams(user) {
+  const who = await approverIdentity(user);
+  return [who.ids, who.emails];
 }
 
 async function list(user, { scope = 'mine', status } = {}) {
@@ -766,12 +799,12 @@ async function list(user, { scope = 'mine', status } = {}) {
   const params = [];
   if (scope === 'mine') { where.push('m.requester_id = ?'); params.push(user.id); }
   else if (scope === 'approvals') {
-    where.push('EXISTS (SELECT 1 FROM ma_approval_steps s WHERE s.ma_id = m.id AND (s.approver_user_id = ? OR lower(s.approver_email) = ?))');
-    params.push(user.id, lower(user.email));
+    where.push(`EXISTS (SELECT 1 FROM ma_approval_steps s WHERE s.ma_id = m.id AND ${STEP_FOR})`);
+    params.push(...(await whoParams(user)));
   } else if (scope === 'waiting') {
     // Dec 3, 2026: what waits on me now (the on-screen side of the approval email).
     where.push(`m.status = 'pending_approval' AND ${WAITING_ON_ME}`);
-    params.push(user.id, lower(user.email));
+    params.push(...(await whoParams(user)));
   } else if (scope === 'finance') {
     if (!FINANCE.includes(r) && r !== 'management') fail(403, 'FORBIDDEN', 'Finance only.');
     if (!status) where.push("m.status IN ('for_finance', 'liquidation_submitted')");
@@ -779,8 +812,8 @@ async function list(user, { scope = 'mine', status } = {}) {
     // Dec 4, 2026: everyone opens on "All". Finance / Admin / Management see every MA; anyone else sees
     // everything they may open: what they filed plus what they are (or were) an approver on.
     if (!SEE_ALL.includes(r)) {
-      where.push('(m.requester_id = ? OR EXISTS (SELECT 1 FROM ma_approval_steps s WHERE s.ma_id = m.id AND (s.approver_user_id = ? OR lower(s.approver_email) = ?)))');
-      params.push(user.id, user.id, lower(user.email));
+      where.push(`(m.requester_id = ? OR EXISTS (SELECT 1 FROM ma_approval_steps s WHERE s.ma_id = m.id AND ${STEP_FOR}))`);
+      params.push(user.id, ...(await whoParams(user)));
     }
   } else fail(400, 'VALIDATION_ERROR', 'Unknown list.');
   if (status) {
@@ -1478,20 +1511,28 @@ async function decide(token, { decision, note, ip }) {
 async function decideInApp(user, id, { decision, note, ip } = {}) {
   const text = checkDecision(decision, note);
   const ma = await loadMa(id);
-  const step = myPendingStep(user, await stepsOf(ma.id, ma.round), ma);
+  const who = await approverIdentity(user);
+  const step = myPendingStep(user, await stepsOf(ma.id, ma.round), ma, who);
   if (!step) {
     await assertCanView(user, ma);
     fail(409, 'NOT_YOUR_TURN', 'Nothing here is waiting for your approval.');
   }
+  // Dec 7, 2026: decided by the Head's assistant: recorded in the Head's step, named "Kate for Javed".
+  const forHead = headOfStep(step, user, who);
   await db.transaction(async () => {
     const r = await db.prepare(
       `UPDATE ma_approval_steps SET status = ?, decided_at = ?, decided_via = 'app', decision_note = ?, decided_ip = ?,
               approver_user_id = COALESCE(approver_user_id, ?)
         WHERE id = ? AND status = 'pending'
           AND EXISTS (SELECT 1 FROM ma_requests m WHERE m.id = ma_id AND m.status = 'pending_approval')`
-    ).run(DECISIONS[decision], nowIso(), text || null, str(ip, 100) || null, user.id, step.id);
+    ).run(DECISIONS[decision], nowIso(), text || null, str(ip, 100) || null, forHead ? forHead.id : user.id, step.id);
     if (r.changes !== 1) fail(409, 'ALREADY_DECIDED', 'This step was already decided, or the Marketing Activity is no longer waiting.');
-    await afterDecision({ ...step, ma_id: ma.id }, decision, text, { actor: actorOf(user), via: 'app' });
+    const actor = forHead ? { id: user.id, name: `${user.name} for ${forHead.name}` } : actorOf(user);
+    await afterDecision({ ...step, ma_id: ma.id }, decision, text, { actor, via: 'app' });
+    if (forHead) {
+      const word = { approve: 'approved', return: 'returned for revision', reject: 'rejected' }[decision];
+      await inApp([forHead.id], `${user.name} ${word} ${mktgNo(ma.ma_number)} (${step.label}) for you, as your assistant.`, ma.id, 'MA_APPROVAL');
+    }
   })();
   return detail(user, ma.id);
 }

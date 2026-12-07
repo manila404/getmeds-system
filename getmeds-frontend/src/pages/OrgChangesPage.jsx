@@ -60,22 +60,66 @@ const StatusChip = ({ s }) => {
   return <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${x.cls}`}><x.Icon className="w-3 h-3" />{x.label}</span>;
 };
 
+/**
+ * Who a change moves (Dec 7, 2026), grouped under the team lead they are under now. Open at once
+ * for Admin reviewing a waiting request; a "Who moves" toggle elsewhere.
+ */
+const WhoMoves = ({ groups, open: startOpen }) => {
+  const [open, setOpen] = useState(startOpen);
+  const n = groups.reduce((k, g) => k + g.people.length, 0);
+  if (!n) return null;
+  return (
+    <div className="mt-1">
+      <button type="button" onClick={() => setOpen((v) => !v)} className="text-xs font-semibold text-getmeds-blue hover:underline">
+        {open ? 'Hide' : 'Show'} who moves ({n})
+      </button>
+      {open && (
+        <div className="mt-1.5 space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+          {groups.map((g, i) => (
+            <div key={i}>
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">Now under {g.under}</p>
+              <ul className="mt-1 flex flex-wrap gap-1.5">
+                {g.people.map((p, j) => (
+                  <li key={j} className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-xs">
+                    <span className={p.name === 'Vacant' ? 'text-ink-secondary italic' : 'font-medium text-ink-primary'}>{p.name}</span>
+                    <span className="font-mono text-[10.5px] text-ink-secondary">{p.zoho}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const RequestCard = ({ r, admin, onCancel, onApprove, onReject, busy }) => {
   const [note, setNote] = useState('');
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm"><span className="font-semibold">#{r.id}</span> · {r.requester.name} <span className="text-ink-secondary">· {fmt(r.created_at)}</span></p>
+        <p className="text-sm"><span className="font-semibold">#{r.id}</span> · {r.requester.name}{r.acting_for && <span className="text-ink-secondary"> for {r.acting_for} (assistant)</span>} <span className="text-ink-secondary">· {fmt(r.created_at)}</span></p>
         <StatusChip s={r.status} />
       </div>
       {r.note && <p className="text-sm text-ink-secondary">“{r.note}”</p>}
-      <ol className="list-decimal pl-5 text-sm space-y-0.5">{r.changes.map((c, i) => <li key={i}>{c}</li>)}</ol>
+      <ol className="list-decimal pl-5 text-sm space-y-1.5">
+        {r.changes.map((c, i) => (
+          <li key={i}>
+            {c}
+            {r.details?.[i]?.length > 0 && <WhoMoves groups={r.details[i]} open={r.status === 'pending' && admin} />}
+          </li>
+        ))}
+      </ol>
+      {r.problem && r.status === 'pending' && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{r.problem}{admin ? ' Reject it so the Head can send a new one.' : ''}</p>
+      )}
       {r.decision_note && <p className="text-xs text-ink-secondary">Admin{r.decided_by ? ` (${r.decided_by})` : ''}: “{r.decision_note}”</p>}
       {r.status === 'pending' && admin && (
         <div className="flex flex-wrap items-end gap-2 pt-1">
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (required to reject)"
             className="flex-1 min-w-[14rem] rounded-md border border-slate-300 px-2 py-1.5 text-sm" maxLength={1000} />
-          <button type="button" disabled={busy} onClick={() => onApprove(r, note)}
+          <button type="button" disabled={busy || Boolean(r.problem)} onClick={() => onApprove(r, note)}
             className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">
             <CheckCircle2 className="w-3.5 h-3.5" /> Approve and apply
           </button>

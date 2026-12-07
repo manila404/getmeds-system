@@ -87,7 +87,19 @@ const MAX_DEPTH = 6;
 async function teamMedrepIds(teamLeadUserId) {
   if (!teamLeadUserId) return [];
 
-  const own = await walkTeam(teamLeadUserId);
+  let own = await walkTeam(teamLeadUserId);
+
+  // Dec 7, 2026: a Head's assistant (Kate for Javed) sees the Head's team, and the Head, as the
+  // Head does (services/headAssistantService.js).
+  const heads = await require('./headAssistantService').headsOf(teamLeadUserId);
+  if (heads.length) {
+    const merged = new Set(own);
+    for (const h of heads) {
+      merged.add(h.id);
+      for (const id of await walkTeam(h.id)) if (id !== teamLeadUserId) merged.add(id);
+    }
+    own = [...merged];
+  }
 
   // Oct 12, 2026: a Team Lead can share another lead's team (users.shares_team_with): Claire
   // leads Saurav's members alongside him. A person still reports to ONE lead (team_lead_id);

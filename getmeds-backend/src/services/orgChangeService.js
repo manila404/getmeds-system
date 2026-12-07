@@ -63,13 +63,33 @@ class OrgChangeError extends Error {
 }
 const fail = (status, code, message) => { throw new OrgChangeError(status, code, message); };
 
-/** The team (channel) ids a user is head of. */
+/**
+ * The team (channel) ids a user is head of. Dec 7, 2026: and those of every Head they assist (Kate
+ * for Javed, services/headAssistantService.js): an assistant requests changes in the Head's teams.
+ */
 async function headScope(userId) {
+  const heads = await require('./headAssistantService').headsOf(userId);
+  const ids = [userId, ...heads.map((h) => h.id)];
   const rows = await db.prepare(
-    `SELECT id FROM sales_channels WHERE head_user_id = ?
-     UNION SELECT channel_id FROM sales_managers WHERE acts_as_head = true AND user_id = ?`
-  ).all(userId, userId);
+    `SELECT id FROM sales_channels WHERE head_user_id = ANY(?)
+     UNION SELECT channel_id FROM sales_managers WHERE acts_as_head = true AND user_id = ANY(?)`
+  ).all(ids, ids);
   return new Set(rows.map((r) => Number(r.id)));
+}
+
+/** Whose requests this user may see and cancel: their own, their assistants', their Head's. */
+async function related(user) {
+  const svc = require('./headAssistantService');
+  return [user.id, ...(await svc.assistantsOf(user.id)).map((a) => a.id), ...(await svc.headsOf(user.id)).map((h) => h.id)];
+}
+
+/** The Heads an assistant is acting for in this request (none when they head teams themselves). */
+async function actingFor(user) {
+  if (user.role === 'admin') return [];
+  const own = await db.prepare(
+    `SELECT 1 FROM sales_channels WHERE head_user_id = ? UNION SELECT 1 FROM sales_managers WHERE acts_as_head = true AND user_id = ?`
+  ).get(user.id, user.id);
+  return own ? [] : require('./headAssistantService').headsOf(user.id);
 }
 
 /** Admin may change any team. Anyone else: the teams they head. */
@@ -382,11 +402,73 @@ async function check(op, scope, who = {}) {
 
 // ─── Requests ───────────────────────────────────────────────────────────────
 
+/**
+ * Who a change moves (Dec 7, 2026), so Admin sees the people, not only a count: the people it
+ * touches, grouped under the team lead they are under now. [{ under, people: [{ name, zoho }] }]
+ */
+async function describe(c) {
+  const ids = c.territories || [];
+  if (!ids.length) return [];
+  const rows = await db.prepare(
+    `SELECT t.id, t.zoho_salesperson, t.zoho_alias, t.person_label, t.is_vacant, m.id AS mid, m.name AS mname,
+            m.acts_as_head, u.name AS uname, ch.name AS cname
+       FROM sales_territories t JOIN sales_managers m ON m.id = t.manager_id
+       JOIN sales_channels ch ON ch.id = m.channel_id LEFT JOIN users u ON u.id = m.user_id
+      WHERE t.id = ANY(?) ORDER BY ch.sort_order, m.acts_as_head DESC, m.sort_order, t.sort_order, t.id`
+  ).all([ids]);
+  const names = [...new Set(rows.flatMap((t) => [t.zoho_salesperson, t.zoho_alias]).filter(Boolean).map(lower))];
+  const holders = new Map();
+  for (const a of await db.prepare(
+    `SELECT lower(us.salesperson) AS sp, u.name FROM user_salespersons us JOIN users u ON u.id = us.user_id
+      WHERE u.is_active = 1 AND lower(us.salesperson) = ANY(?) ORDER BY u.name`
+  ).all([names])) {
+    if (!holders.has(a.sp)) holders.set(a.sp, []);
+    if (!holders.get(a.sp).includes(a.name)) holders.get(a.sp).push(a.name);
+  }
+  const groups = new Map();
+  for (const t of rows) {
+    const who = [...new Set([...(holders.get(lower(t.zoho_salesperson)) || []), ...(holders.get(lower(t.zoho_alias)) || [])])];
+    const key = t.mid;
+    if (!groups.has(key)) {
+      groups.set(key, { under: `${t.uname || t.mname} · ${t.acts_as_head ? 'Head' : 'team lead'} in ${t.cname}`, people: [] });
+    }
+    groups.get(key).people.push({ name: who.length ? who.join(', ') : (t.is_vacant ? 'Vacant' : (t.person_label || 'No account')), zoho: t.zoho_salesperson });
+  }
+  return [...groups.values()];
+}
+
 const shape = (r) => ({
   id: r.id, status: r.status, note: r.note, decision_note: r.decision_note, created_at: r.created_at, decided_at: r.decided_at,
-  requester: { id: r.requester_id, name: r.requester_name }, decided_by: r.decider_name || null,
-  changes: JSON.parse(r.summary || '[]'), error: r.error || null
+  requester: { id: r.requester_id, name: r.requester_name }, acting_for: r.acting_for || null, decided_by: r.decider_name || null,
+  // summary: one sentence per change (before Dec 7, 2026), or { text, details } with who it moves.
+  changes: JSON.parse(r.summary || '[]').map((x) => (typeof x === 'string' ? x : x.text)),
+  details: JSON.parse(r.summary || '[]').map((x) => (typeof x === 'string' ? null : x.details || [])),
+  error: r.error || null
 });
+
+/**
+ * A request still waiting, as it would apply to the org NOW (tried, then rolled back): who each
+ * change moves today, and whether it still fits. What Admin reviews is never out of date.
+ */
+async function preview(r) {
+  const out = shape(r);
+  if (r.status !== 'pending') return out;
+  const DRY = new Error('dry run');
+  try {
+    const requester = await userRow(r.requester_id);
+    await db.transaction(async () => {
+      const { checked } = await runOps(JSON.parse(r.operations || '[]'), requester, requester, (err, i) => fail(err.status, err.code, `Change ${i + 1}: ${err.message}`));
+      out.details = checked.map((c) => c.details);
+      throw DRY;
+    })();
+  } catch (err) {
+    if (err !== DRY) {
+      if (!(err instanceof OrgChangeError)) throw err;
+      out.problem = `${err.message} It no longer fits the org as it is now.`;
+    }
+  }
+  return out;
+}
 const SELECT = `SELECT r.*, u.name AS requester_name, d.name AS decider_name FROM org_change_requests r
   JOIN users u ON u.id = r.requester_id LEFT JOIN users d ON d.id = r.decided_by`;
 
@@ -408,26 +490,39 @@ async function submit(user, body) {
   const r = await db.prepare(
     `INSERT INTO org_change_requests (requester_id, status, note, operations, summary, created_at)
      VALUES (?, 'pending', ?, ?, ?, ?)`
-  ).run(user.id, note, JSON.stringify(checked.map((c) => c.op)), JSON.stringify(checked.map((c) => c.text)), nowIso());
+  ).run(user.id, note, JSON.stringify(checked.map((c) => c.op)), JSON.stringify(checked.map((c) => ({ text: c.text, details: c.details }))), nowIso());
+  // Dec 7, 2026: sent by a Head's assistant: said so, and the Head is told.
+  const forHeads = await actingFor(user);
+  if (forHeads.length && await require('./schemaColumns').hasColumn('org_change_requests', 'acting_for')) {
+    await db.prepare('UPDATE org_change_requests SET acting_for = ? WHERE id = ?').run(forHeads.map((h) => h.name).join(', '), r.lastInsertRowid);
+    await notify(forHeads.map((h) => h.id), `${user.name} sent an org change request for your teams (${checked.length} change${checked.length === 1 ? '' : 's'}).`, r.lastInsertRowid);
+  }
   // Dec 7, 2026: Admin's own changes need nobody's approval; they are applied now.
   if (scope.all) return approve(user, r.lastInsertRowid, 'Applied by Admin', { quiet: true });
-  await notify(await admins(), `Org change request from ${user.name}: ${checked.length} change${checked.length === 1 ? '' : 's'} to review.`, r.lastInsertRowid);
+  await notify(await admins(), `Org change request from ${user.name}${forHeads.length ? ` for ${forHeads.map((h) => h.name).join(', ')}` : ''}: ${checked.length} change${checked.length === 1 ? '' : 's'} to review.`, r.lastInsertRowid);
   return get(user, r.lastInsertRowid);
 }
 
 async function get(user, id) {
   const r = await db.prepare(`${SELECT} WHERE r.id = ?`).get(Number(id));
-  if (!r || (user.role !== 'admin' && r.requester_id !== user.id)) fail(404, 'NOT_FOUND', 'Request not found.');
-  return shape(r);
+  if (!r || (user.role !== 'admin' && !(await related(user)).includes(r.requester_id))) fail(404, 'NOT_FOUND', 'Request not found.');
+  return preview(r);
 }
 
 async function list(user, { status } = {}) {
   const where = [];
   const params = [];
-  if (user.role !== 'admin') { where.push('r.requester_id = ?'); params.push(user.id); }
+  if (user.role !== 'admin') {
+    // Dec 7, 2026: a Head also sees what their assistants sent for them; an assistant, what the Head sent.
+    const assistants = (await require('./headAssistantService').assistantsOf(user.id)).map((a) => a.id);
+    const heads = (await require('./headAssistantService').headsOf(user.id)).map((h) => h.id);
+    where.push('r.requester_id = ANY(?)'); params.push([user.id, ...assistants, ...heads]);
+  }
   if (status) { where.push('r.status = ?'); params.push(String(status)); }
-  const rows = await db.prepare(`${SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY r.id DESC LIMIT 200`).all(...params);
-  return rows.map(shape);
+  const rows = await db.prepare(`${SELECT} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY r.id DESC LIMIT 200`).all(params); // one array: the list of parameters (db.flatten)
+  const out = [];
+  for (const r of rows) out.push(await preview(r));
+  return out;
 }
 
 async function pendingCount() {
@@ -436,7 +531,7 @@ async function pendingCount() {
 
 async function cancel(user, id) {
   const r = await db.prepare('SELECT * FROM org_change_requests WHERE id = ?').get(Number(id));
-  if (!r || r.requester_id !== user.id) fail(404, 'NOT_FOUND', 'Request not found.');
+  if (!r || !(await related(user)).includes(r.requester_id)) fail(404, 'NOT_FOUND', 'Request not found.');
   if (r.status !== 'pending') fail(409, 'NOT_PENDING', 'Only a request still waiting can be cancelled.');
   await db.prepare("UPDATE org_change_requests SET status = 'cancelled', decided_at = ? WHERE id = ?").run(nowIso(), r.id);
   return get(user, r.id);
@@ -521,6 +616,7 @@ async function runOps(raws, requester, actor, onError) {
       throw err;
     }
     c.territories.forEach((t) => touched.add(t));
+    const details = await describe(c);
     const res = await applyOne(c, actor, i);
     res.created.forEach((id) => created.add(id));
     if (c.op.kind === 'add_team' && c.op.ref) {
@@ -530,7 +626,7 @@ async function runOps(raws, requester, actor, onError) {
     const stored = { ...c.op };
     for (const f of REF_FIELDS) if (isRef(raw[f])) stored[f] = raw[f];
     for (const f of EXPECT_FIELDS) if (f === 'expect_channel' && created.has(stored[f])) delete stored[f];
-    out.push({ op: stored, text: c.text });
+    out.push({ op: stored, text: c.text, details });
   }
   return { checked: out, touched };
 }

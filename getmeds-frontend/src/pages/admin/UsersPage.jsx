@@ -6,6 +6,7 @@ import CreateUserModal from '../../components/admin/CreateUserModal';
 import UserDetailsModal from '../../components/admin/UserDetailsModal';
 import TeamStructurePanel from '../../components/admin/TeamStructurePanel';
 import AccountsByTeam from '../../components/admin/AccountsByTeam';
+import HeadAssistantsPanel from '../../components/admin/HeadAssistantsPanel';
 import PaginationFooter from '../../components/finance/PaginationFooter';
 import { Users, UserPlus, RefreshCw, Shield, Check, Ban, Clock, ArrowUpDown, ArrowUp, ArrowDown, Search } from 'lucide-react';
 import { roleLabel } from '../../constants/roles';
@@ -409,7 +410,10 @@ const UsersPage = () => {
           <LoadingSpinner size="lg" />
         </div>
       ) : view === 'team' ? (
-        <AccountsByTeam users={users} query={query} onOpen={setDetailsUserId} onShowList={() => setView('list')} onUsersChanged={() => fetchUsers({ silent: true })} />
+        <>
+          <HeadAssistantsPanel />
+          <AccountsByTeam users={users} query={query} onOpen={setDetailsUserId} onShowList={() => setView('list')} onUsersChanged={() => fetchUsers({ silent: true })} />
+        </>
       ) : (
         /* Users Table */
         <div className="bg-white shadow rounded-lg overflow-hidden border border-slate-200">

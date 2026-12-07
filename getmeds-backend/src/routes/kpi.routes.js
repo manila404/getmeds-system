@@ -40,6 +40,8 @@ router.get('/', allow(canViewAllKpis), c.getKpis);
 // Oct 20, 2026: the sales team's sheet as a page (Aaron sheet 13.6.6). Read-only; Admin for now.
 router.get('/sales-performance', allow(canViewAllKpis), c.getSalesPerformance);
 router.get('/sales-performance/export', allow(canViewAllKpis), c.exportSalesPerformance);
+// Dec 7, 2026: territories take Zoho's current Salesperson names (Admin).
+router.post('/sales-performance/sync-zoho-names', allow((u) => u.role === 'admin'), c.syncZohoNames);
 router.get('/targets', allow(canSetAnyTarget), c.getTargets);
 router.put('/targets/:month', allow(canSetAnyTarget), c.putTargets);
 router.post('/targets/:month/copy', allow(canSetAnyTarget), c.copyTargets);

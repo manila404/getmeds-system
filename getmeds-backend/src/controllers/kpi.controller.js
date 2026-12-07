@@ -724,6 +724,23 @@ async function getSalesPerformance(req, res, next) {
 }
 
 /**
+ * POST /api/kpi/sales-performance/sync-zoho-names — Dec 7, 2026. Reads Zoho's Salesperson list now and
+ * gives every territory still under a name Zoho no longer uses its current one (the old one kept as
+ * alias), by Zoho's id (services/zohoSalespersonSync.js syncTerritoryNames). Also runs on every
+ * automatic Zoho sync; this is for "now".
+ */
+async function syncZohoNames(req, res, next) {
+  try {
+    const sync = require('../services/zohoSalespersonSync');
+    let list = null;
+    try { list = await sync.refresh(); } catch (err) { list = { error: err.message }; }
+    const changes = await sync.syncTerritoryNames({ apply: true });
+    console.log(`[SALES_PERFORMANCE] admin #${req.user.id} synced Zoho names: ${changes.filter((c) => c.status === 'renamed').length} renamed`);
+    res.json({ success: true, data: { changes, zoho_list: list } });
+  } catch (err) { next(err); }
+}
+
+/**
  * GET /api/kpi/sales-performance/export?month=YYYY-MM — the same numbers as the page, as a formatted
  * Excel file (a CSV cannot carry widths, number formats or colours). Oct 20, 2026.
  */
@@ -741,4 +758,4 @@ async function exportSalesPerformance(req, res, next) {
   } catch (err) { next(err); }
 }
 
-module.exports = { getKpis, getMyKpis, getTeamPerformance, getTeamMember, getSalesPerformance, exportSalesPerformance, getTargets, putTargets, copyTargets, targetsFromStructure, getTargetChanges, getStatus, getSettings, putSettings, _test: { parseTarget, parseMonth, clearKpiCache, summarize } };
+module.exports = { getKpis, getMyKpis, getTeamPerformance, getTeamMember, getSalesPerformance, exportSalesPerformance, syncZohoNames, getTargets, putTargets, copyTargets, targetsFromStructure, getTargetChanges, getStatus, getSettings, putSettings, _test: { parseTarget, parseMonth, clearKpiCache, summarize } };

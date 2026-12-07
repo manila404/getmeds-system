@@ -70,6 +70,9 @@ test('nothing changes until Admin approves; then the person moves and their Team
   expect(req.status).toBe('pending');
   expect(req.changes[0]).toMatch(new RegExp(`Move Org rep ${stamp} .* to Org lead2 ${stamp}`));
   expect(await managerOf(t1)).toBe(m1);
+  // Admin sees who moves, under whom they are now (stored, and worked out again while it waits).
+  expect(req.details[0]).toEqual([{ under: `Org lead1 ${stamp} · team lead in ORGT ${stamp}`, people: [{ name: rep.name, zoho: `ORG | ${stamp}` }] }]);
+  expect((await svc.list(admin, { status: 'pending' })).find((x) => x.id === req.id).details[0][0].people[0].name).toBe(rep.name);
 
   const done = await svc.approve(admin, req.id, 'ok');
   expect(done.status).toBe('approved');

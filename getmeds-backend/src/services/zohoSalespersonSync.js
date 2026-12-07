@@ -28,6 +28,63 @@ const zoho = require('../integrations/zoho');
 
 const clean = (v) => (v == null ? '' : String(v).trim());
 
+/**
+ * Dec 7, 2026: a territory of the sales structure (Sales Performance, User Management) follows a
+ * Zoho rename too. Its Zoho name becomes the new one and the old one is kept as its alias, so the
+ * months invoiced under the old name still count. Returns 'renamed', 'clash' (another territory
+ * already has the new name: left for Admin) or null (no territory had the old name).
+ */
+async function renameTerritory(oldName, newName) {
+  const t = await db.prepare(
+    `SELECT id, zoho_salesperson, zoho_alias FROM sales_territories
+      WHERE LOWER(TRIM(zoho_salesperson)) = LOWER(TRIM(?)) OR LOWER(TRIM(zoho_alias)) = LOWER(TRIM(?)) ORDER BY id LIMIT 1`
+  ).get(oldName, oldName);
+  if (!t) return null;
+  const clash = await db.prepare('SELECT id FROM sales_territories WHERE LOWER(zoho_salesperson) = LOWER(?) AND id <> ?').get(newName, t.id);
+  if (clash) return 'clash';
+  await db.prepare('UPDATE sales_territories SET zoho_salesperson = ?, zoho_alias = ?, updated_at = ? WHERE id = ?')
+    .run(newName, oldName, new Date().toISOString(), t.id);
+  return 'renamed';
+}
+
+/**
+ * Dec 7, 2026: territories still named as Zoho USED to call them. Zoho renamed salespersons before
+ * this copy of its list existed ("B&B | EAST AVE" is "RX | EAST AVE" now, same Zoho id), so no
+ * rename was ever seen for them, and Sales Performance showed their sales as "not on the structure".
+ * A territory whose name and alias are both missing from Zoho's list is found by Zoho's id on the
+ * invoices carrying its name, and takes that id's name today (renameTerritory).
+ *
+ *   apply false: only what would change.
+ */
+async function syncTerritoryNames({ apply = true } = {}) {
+  const stale = await db.prepare(
+    `SELECT t.id, t.zoho_salesperson, t.zoho_alias FROM sales_territories t
+      WHERE NOT EXISTS (SELECT 1 FROM zoho_salespersons z WHERE z.removed_at IS NULL
+                          AND LOWER(TRIM(z.name)) IN (LOWER(TRIM(t.zoho_salesperson)), LOWER(TRIM(COALESCE(t.zoho_alias, '')))))
+      ORDER BY t.id`
+  ).all();
+  const out = [];
+  for (const t of stale) {
+    const hit = await db.prepare(
+      `SELECT i.salesperson_id AS id, z.name, COUNT(*) AS n FROM zoho_invoices i
+         JOIN zoho_salespersons z ON z.zoho_salesperson_id = i.salesperson_id AND z.removed_at IS NULL
+        WHERE LOWER(TRIM(i.salesperson_name)) IN (LOWER(TRIM(?)), LOWER(TRIM(COALESCE(?, ''))))
+        GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 1`
+    ).get(t.zoho_salesperson, t.zoho_alias);
+    if (!hit || !hit.name) continue;
+    const item = { territory_id: t.id, from: t.zoho_salesperson, to: hit.name, zoho_salesperson_id: hit.id, invoices: Number(hit.n), dropped_alias: t.zoho_alias || null };
+    if (apply) {
+      item.status = (await renameTerritory(t.zoho_salesperson, hit.name)) || 'not_found';
+      if (item.status === 'renamed') console.log(`[ZOHO_SALESPERSONS] territory #${t.id} "${t.zoho_salesperson}" -> "${hit.name}" (Zoho id ${hit.id})`);
+    } else {
+      const clash = await db.prepare('SELECT id FROM sales_territories WHERE LOWER(zoho_salesperson) = LOWER(?) AND id <> ?').get(hit.name, t.id);
+      item.status = clash ? 'clash' : 'would_rename';
+    }
+    out.push(item);
+  }
+  return out;
+}
+
 // Serialises syncs across processes — Render and Vercel can both run one at
 // the same moment. The second waits, then reads what the first wrote, so a
 // rename is propagated and logged once rather than twice. The number is
@@ -43,7 +100,7 @@ const LOCK_SQL = 'SELECT pg_advisory_xact_lock(7240911)';
  * rep's history onto another.
  */
 const renameEverywhere = db.transaction(async (oldName, newName) => {
-  const counts = { accounts: 0, legacy_accounts: 0, orders: 0, mappings: 0, total: 0 };
+  const counts = { accounts: 0, legacy_accounts: 0, orders: 0, mappings: 0, territories: 0, total: 0 };
   if (!oldName || !newName || oldName === newName) return counts;
 
   // An account that already holds BOTH names keeps the new one once, and keeps
@@ -98,7 +155,9 @@ const renameEverywhere = db.transaction(async (oldName, newName) => {
     )
     .run(newName, oldName, newName)).changes;
 
-  counts.total = counts.accounts + counts.legacy_accounts + counts.orders + counts.mappings;
+  counts.territories = (await renameTerritory(oldName, newName)) === 'renamed' ? 1 : 0;
+
+  counts.total = counts.accounts + counts.legacy_accounts + counts.orders + counts.mappings + counts.territories;
   return counts;
 });
 
@@ -229,7 +288,15 @@ function refresh() {
   if (!inFlight) {
     inFlight = (async () => {
       const res = await zoho.listSalespersons();
-      return syncFromList(res.salespersons || []);
+      const summary = await syncFromList(res.salespersons || []);
+      // Dec 7, 2026: territories still under a name Zoho no longer uses take the current one.
+      try {
+        const moved = await syncTerritoryNames({ apply: true });
+        if (summary && moved.length) summary.territories_renamed = moved.filter((m) => m.status === 'renamed').length;
+      } catch (err) {
+        console.error(`[ZOHO_SALESPERSONS] territory names not synced: ${err.message}`);
+      }
+      return summary;
     })().finally(() => {
       inFlight = null;
     });
@@ -253,4 +320,4 @@ async function status({ limit = 20 } = {}) {
   return { synced_at: (row && row.synced_at) || null, count: Number((row && row.present) || 0), changes };
 }
 
-module.exports = { syncFromList, refresh, status, renameEverywhere };
+module.exports = { syncFromList, refresh, status, renameEverywhere, renameTerritory, syncTerritoryNames };

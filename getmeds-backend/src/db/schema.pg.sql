@@ -1791,3 +1791,19 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_locked_until TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS password_changed_at TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
+
+-- Dec 7, 2026: a Head's assistant (Kate Cagoyong for Javed). Always on until Admin removes it.
+-- The assistant sees the Head's org and KPIs, decides Marketing Activity steps waiting on the
+-- Head ("Kate Cagoyong for Javed Shaikh") and sends org change requests for the Head's teams.
+-- services/headAssistantService.js.
+CREATE TABLE IF NOT EXISTS head_assistants (
+  head_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  assistant_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_by INTEGER REFERENCES users(id),
+  created_at TEXT DEFAULT iso_now(),
+  PRIMARY KEY (head_user_id, assistant_user_id),
+  CHECK (head_user_id <> assistant_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_head_assistants_assistant ON head_assistants(assistant_user_id);
+-- Who an assistant sent an org change request for ("for Javed Shaikh").
+ALTER TABLE org_change_requests ADD COLUMN IF NOT EXISTS acting_for TEXT;
