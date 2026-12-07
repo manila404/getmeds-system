@@ -36,6 +36,9 @@ exports.romiPreview = wrap((req) => svc.romiPreview(req.user, body(req)));
 exports.recordActuals = wrap((req) => svc.recordActuals(req.user, id(req), body(req)));
 // Dec 5, 2026: tag the target clients (hospitals, doctors …) from Customers.
 exports.setTargets = wrap((req) => svc.setTargets(req.user, id(req), body(req)));
+// Dec 7, 2026: how long after the activity a client's commitment date falls (per department).
+exports.commitmentSettings = wrap(() => svc.commitmentSettings());
+exports.setCommitmentMonths = wrap((req) => svc.setCommitmentMonths(req.user, body(req)));
 // Dec 7, 2026: earlier unreached cycles of clients being tagged (a warning), and the tracker.
 exports.targetCheck = wrap((req) => svc.targetCheck(req.user, String(req.query.ids || '').split(',').map(Number).filter(Boolean), req.query.exclude));
 exports.clientTargets = wrap((req) => svc.clientTargets(req.user));
@@ -48,6 +51,7 @@ exports.liveStamp = wrap(() => svc.liveStamp());
 exports.decideInApp = wrap((req) => svc.decideInApp(req.user, id(req), {
   decision: body(req).decision,
   note: body(req).note,
+  approved_amount: body(req).approved_amount,
   ip: req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : req.ip
 }));
 exports.withdraw = wrap((req) => svc.withdraw(req.user, id(req), body(req).note));
@@ -77,5 +81,6 @@ exports.approvalView = wrap((req) => svc.approvalView(req.params.token));
 exports.decide = wrap((req) => svc.decide(req.params.token, {
   decision: body(req).decision,
   note: body(req).note,
+  approved_amount: body(req).approved_amount,
   ip: req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : req.ip
 }));

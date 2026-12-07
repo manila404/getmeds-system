@@ -38,6 +38,8 @@ router.get('/routes/people', requireRole('admin'), c.routePeople);
 router.get('/waiting-count', requireRole(...ANY), c.waitingCount);
 // Dec 4, 2026: "has anything changed?" for live screens (a short hash, nothing else).
 router.get('/stamp', requireRole(...ANY), c.liveStamp);
+router.get('/settings/commitment', requireRole(...ANY), c.commitmentSettings);
+router.put('/settings/commitment', requireRole('admin'), c.setCommitmentMonths);
 router.get('/client-targets/check', requireRole(...ALL), c.targetCheck);
 router.get('/client-targets', requireRole(...ANY), c.clientTargets);
 router.get('/', requireRole(...ANY), c.list);

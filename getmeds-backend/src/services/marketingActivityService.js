@@ -430,7 +430,10 @@ async function detail(user, id) {
     // Dec 4, 2026: the same shape as an order's trail, drawn by the order page's OrderPipeline.
     timeline: timelineOf(ma, steps, history, liq, requester),
     // The step this viewer decides now, on screen (the same decision as the emailed link).
-    my_step: myStep ? { step_order: myStep.step_order, label: myStep.label, for_head: actingFor ? actingFor.name : null } : null,
+    my_step: myStep ? {
+      step_order: myStep.step_order, label: myStep.label, for_head: actingFor ? actingFor.name : null,
+      can_adjust_fund: await canAdjustFund({ ...myStep, ma_id: ma.id, round: ma.round })
+    } : null,
     can: {
       decide: Boolean(myStep),
       // Dec 4, 2026: returned for revision → the requester edits and resubmits (or withdraws).
@@ -1243,7 +1246,7 @@ async function validateForm(body) {
   out.particulars = particulars;
   out.roi_items = roi;
   out.total_requested = total;
-  out.target_customers = await parseTargets(b.target_customers, { fund: total, start_date: out.start_date, end_date: out.end_date });
+  out.target_customers = await parseTargets(b.target_customers, { fund: total, start_date: out.start_date, end_date: out.end_date, department: out.department });
   return out;
 }
 
@@ -1460,13 +1463,17 @@ async function approvalView(token) {
   const m = shape(ma);
   return {
     state,
-    step: { label: step.label, approver_name: step.approver_name, status: step.status, decided_at: step.decided_at, expires_at: step.token_expires_at },
+    step: {
+      label: step.label, approver_name: step.approver_name, status: step.status, decided_at: step.decided_at, expires_at: step.token_expires_at,
+      can_adjust_fund: state === 'open' && await canAdjustFund(step)
+    },
     ma: {
       number: m.number, status: m.status, title: m.title, department: m.department, area: m.area, requester_name: requester ? requester.name : null,
       activity_types: m.activity_types, purpose: m.purpose, description: m.description, target_client: m.target_client,
       target_location: m.target_location, target_attendees: m.target_attendees, start_date: m.start_date, end_date: m.end_date,
       date_needed: m.date_needed, personnel_in_charge: m.personnel_in_charge, personnel_included: m.personnel_included,
-      particulars: m.particulars, total_requested: m.total_requested, roi_items: roiItemsFor(m.roi_items, 'approver'), roi_remarks: m.roi_remarks,
+      particulars: m.particulars, total_requested: m.total_requested, original_requested: m.original_requested, fund_change_note: m.fund_change_note,
+      fund_changed_by: m.fund_changed_by, roi_items: roiItemsFor(m.roi_items, 'approver'), roi_remarks: m.roi_remarks,
       roi_returns_pct: m.roi_returns_pct, created_at: m.created_at,
       // Dec 4, 2026: what it is for and where it is paid; the account number is masked on this page.
       request_type: m.request_type, bank_account_name: m.bank_account_name, bank_name: m.bank_name,
@@ -1501,10 +1508,52 @@ function checkDecision(decision, note) {
   return text;
 }
 
-async function decide(token, { decision, note, ip }) {
+/**
+ * Dec 7, 2026 (Van): the Head finalizes the fund. The Head's step (or, when the route has no Head
+ * step, the last approver) may approve a different amount than requested, saying why. The requested
+ * amount is kept (original_requested); the fund and each target client's amount follow the new one.
+ */
+const isHeadLabel = (label) => /\bhead\b/i.test(String(label || ''));
+async function canAdjustFund(step) {
+  if (isHeadLabel(step.label)) return true;
+  const steps = await db.prepare(
+    "SELECT label, step_order, status FROM ma_approval_steps WHERE ma_id = ? AND round = ? AND status NOT IN ('skipped', 'cancelled') ORDER BY step_order"
+  ).all(step.ma_id, step.round);
+  if (steps.some((s) => isHeadLabel(s.label))) return false;
+  const last = steps[steps.length - 1];
+  return Boolean(last && last.step_order === step.step_order);
+}
+
+/** The amount the approver approves, or null to keep the requested one. */
+function checkAmount(decision, amount, text, ma) {
+  if (amount === undefined || amount === null || amount === '') return null;
+  const n = round2(Number(amount));
+  if (!(n > 0)) fail(400, 'VALIDATION_ERROR', 'The approved fund must be more than ₱0.');
+  if (decision !== 'approve') fail(400, 'VALIDATION_ERROR', 'Change the fund only when approving.');
+  if (Math.abs(n - Number(ma.total_requested)) < 0.005) return null;
+  if (!text) fail(400, 'VALIDATION_ERROR', 'Say why the fund is changed; the requester and Finance read this.');
+  return n;
+}
+
+async function adjustFund(maId, step, amount, text, actor) {
+  const ma = await loadMa(maId);
+  const from = Number(ma.total_requested);
+  const tags = targetsSvc.rescale(json(ma.target_customers, []), amount);
+  await db.prepare(
+    `UPDATE ma_requests SET original_requested = COALESCE(original_requested, total_requested), total_requested = ?,
+            fund_change_note = ?, fund_changed_by = ?, target_customers = ?, updated_at = ? WHERE id = ?`
+  ).run(amount, text, `${actor.name} (${step.label})`, ma.target_customers ? JSON.stringify(tags) : null, nowIso(), ma.id);
+  await logEvent(ma.id, 'fund_changed', { actor, label: step.label, note: `Fund changed from ${peso(from)} to ${peso(amount)}: ${text}` });
+  db.afterCommit(() => tellRequester(ma, `${mktgNo(ma.ma_number)}: fund approved at ${peso(amount)}`,
+    `${step.approver_name || step.label} approved ${mktgNo(ma.ma_number)} at ${peso(amount)} instead of the ${peso(from)} requested: ${text}${ma.target_customers ? ' Your target clients\' amounts were adjusted to match.' : ''}`));
+}
+
+async function decide(token, { decision, note, ip, approved_amount: approvedAmount }) {
   const text = checkDecision(decision, note);
   const step = await stepByToken(token);
   if (!step) fail(404, 'INVALID_LINK', 'This link is not valid, or a newer one replaced it.');
+  const amount = checkAmount(decision, approvedAmount, text, await loadMa(step.ma_id));
+  if (amount !== null && !(await canAdjustFund(step))) fail(403, 'FORBIDDEN', 'Only the Head changes the fund when approving.');
 
   await db.transaction(async () => {
     const r = await db.prepare(
@@ -1518,6 +1567,7 @@ async function decide(token, { decision, note, ip }) {
       if (now.status === 'pending' && now.token_expires_at <= nowIso()) fail(410, 'EXPIRED', 'This link has expired. Ask the requester to send a new one.');
       fail(409, 'CLOSED', 'This Marketing Activity is no longer waiting for approval.');
     }
+    if (amount !== null) await adjustFund(step.ma_id, step, amount, text, { name: step.approver_name || step.approver_email });
     await afterDecision(step, decision, text, { actor: { name: step.approver_name || step.approver_email }, via: 'email' });
   })();
   return approvalView(token);
@@ -1527,7 +1577,7 @@ async function decide(token, { decision, note, ip }) {
  * Dec 3, 2026: the same decision on screen, by the signed-in approver of the step waiting now.
  * No link and no expiry (they are signed in); the emailed link for that step then shows it as decided.
  */
-async function decideInApp(user, id, { decision, note, ip } = {}) {
+async function decideInApp(user, id, { decision, note, ip, approved_amount: approvedAmount } = {}) {
   const text = checkDecision(decision, note);
   const ma = await loadMa(id);
   const who = await approverIdentity(user);
@@ -1538,6 +1588,8 @@ async function decideInApp(user, id, { decision, note, ip } = {}) {
   }
   // Dec 7, 2026: decided by the Head's assistant: recorded in the Head's step, named "Kate for Javed".
   const forHead = headOfStep(step, user, who);
+  const amount = checkAmount(decision, approvedAmount, text, ma);
+  if (amount !== null && !(await canAdjustFund({ ...step, ma_id: ma.id, round: ma.round }))) fail(403, 'FORBIDDEN', 'Only the Head changes the fund when approving.');
   await db.transaction(async () => {
     const r = await db.prepare(
       `UPDATE ma_approval_steps SET status = ?, decided_at = ?, decided_via = 'app', decision_note = ?, decided_ip = ?,
@@ -1547,6 +1599,7 @@ async function decideInApp(user, id, { decision, note, ip } = {}) {
     ).run(DECISIONS[decision], nowIso(), text || null, str(ip, 100) || null, forHead ? forHead.id : user.id, step.id);
     if (r.changes !== 1) fail(409, 'ALREADY_DECIDED', 'This step was already decided, or the Marketing Activity is no longer waiting.');
     const actor = forHead ? { id: user.id, name: `${user.name} for ${forHead.name}` } : actorOf(user);
+    if (amount !== null) await adjustFund(ma.id, { ...step, ma_id: ma.id }, amount, text, actor);
     await afterDecision({ ...step, ma_id: ma.id }, decision, text, { actor, via: 'app' });
     if (forHead) {
       const word = { approve: 'approved', return: 'returned for revision', reject: 'rejected' }[decision];
@@ -2031,6 +2084,18 @@ async function targetCheck(user, customerIds, exclude) {
   return targetsSvc.openCycles(customerIds, { excludeMaId: ex, beforeMaId: ex });
 }
 
+/** Dec 7, 2026: the commitment period (months after the activity) per Department; Admin sets it. */
+const commitmentSettings = () => targetsSvc.commitmentSettings();
+async function setCommitmentMonths(user, body) {
+  if (role(user) !== 'admin') fail(403, 'FORBIDDEN', 'Admin only.');
+  try {
+    return await targetsSvc.setCommitmentMonths(user, body || {});
+  } catch (err) {
+    if (err instanceof targetsSvc.TargetError) fail(err.status, err.code, err.message);
+    throw err;
+  }
+}
+
 /** Dec 7, 2026: every tagged client's cycle on the MKTGs this person can see (the tracker page). */
 async function clientTargets(user) {
   const visible = await list(user, { scope: 'all' });
@@ -2048,7 +2113,7 @@ async function setTargets(user, id, body) {
   if (!(await canTagTargets(user, ma))) {
     fail(403, 'FORBIDDEN', 'The target clients are approved with the form. To change them, the approver returns it to the requester.');
   }
-  const targets = await parseTargets((body || {}).target_customers, { fund: ma.total_requested, start_date: ma.start_date, end_date: ma.end_date });
+  const targets = await parseTargets((body || {}).target_customers, { fund: ma.total_requested, start_date: ma.start_date, end_date: ma.end_date, department: ma.department });
   const before = json(ma.target_customers, []);
   const names = (list) => list.map((t) => (t.target_amount ? `${t.name} ${peso(t.target_amount)} by ${t.commitment_date}` : t.name)).join(', ') || 'none';
   await db.transaction(async () => {
@@ -2173,6 +2238,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute, setTargets, setTeamDepartment, targetCheck, clientTargets,
+  runReminders, rerouteOpen, scheduleReroute, setTargets, setTeamDepartment, targetCheck, clientTargets, commitmentSettings, setCommitmentMonths,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

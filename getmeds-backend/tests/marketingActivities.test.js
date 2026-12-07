@@ -962,19 +962,19 @@ describe('Marketing Activities', () => {
     const c2 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Dr. Tag Test', 'credit', 'doctor')").run()).lastInsertRowid;
     try {
       // Dec 7, 2026: each client with its amount and commitment date; they add up to fund × 10 (₱180,000).
-      const tag = (customer_id, target_amount, commitment_date = '2027-03-31') => ({ customer_id, target_amount, commitment_date });
+      // The commitment date is not typed: end date (Dec 12) + 3 months (the default) = Mar 12, 2027.
+      const tag = (customer_id, target_amount, commitment_date) => ({ customer_id, target_amount, commitment_date });
       expect((await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c1, '80000')] })).status).toBe(400);
       expect((await file({ ...FORM, target_customers: [c1, c2] })).status).toBe(400);
       const short = await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c2, '50000')] });
       expect(short.status).toBe(400);
       expect(short.body.error.message).toMatch(/add up to ₱150,000\.00; the expected return is ₱180,000\.00/);
-      expect((await file({ ...FORM, target_customers: [tag(c1, '100000', '2026-12-01'), tag(c2, '80000')] })).status).toBe(400);
       const res = await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c2, '80000', '2027-02-28')] });
       expect(res.status).toBe(200);
       const ma = res.body.data.ma;
       expect(ma.target_customers).toEqual([
-        { customer_id: c1, name: 'Tag Test Hospital', category: 'hospital', target_amount: '100000.00', commitment_date: '2027-03-31' },
-        { customer_id: c2, name: 'Dr. Tag Test', category: 'doctor', target_amount: '80000.00', commitment_date: '2027-02-28' }
+        { customer_id: c1, name: 'Tag Test Hospital', category: 'hospital', target_amount: '100000.00', commitment_date: '2027-03-12' },
+        { customer_id: c2, name: 'Dr. Tag Test', category: 'doctor', target_amount: '80000.00', commitment_date: '2027-03-12' }
       ]);
       expect(res.body.data.can.tag_targets).toBe(true);
       expect(res.body.data.client_targets.rows.map((r) => r.status)).toEqual(['not_released', 'not_released']);
@@ -987,9 +987,57 @@ describe('Marketing Activities', () => {
       expect(only.body.data.ma.target_customers.map((t) => t.customer_id)).toEqual([c2]);
       expect((await put({ target_customers: [tag(c1, '180000')] }, medrep2)).status).toBe(403);
       const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'targets_tagged'").get(ma.id);
-      expect(ev.note).toMatch(/Dr\. Tag Test ₱180,000\.00 by 2027-03-31 .*was: Tag Test Hospital ₱100,000\.00 by 2027-03-31, Dr\. Tag Test/);
+      expect(ev.note).toMatch(/Dr\. Tag Test ₱180,000\.00 by 2027-03-12 .*was: Tag Test Hospital ₱100,000\.00 by 2027-03-12, Dr\. Tag Test/);
     } finally {
       await db.prepare('DELETE FROM customers WHERE id IN (?, ?)').run(c1, c2);
+    }
+  });
+
+  // Dec 7, 2026: the Head finalizes the fund: approves a different amount, saying why.
+  it('lets the Head approve a different fund with a reason; the targets follow it and the requested amount is kept', async () => {
+    const c1 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Fund Test Hospital', 'credit', 'hospital')").run()).lastInsertRowid;
+    const c2 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Dr. Fund Test', 'credit', 'doctor')").run()).lastInsertRowid;
+    try {
+      const res = await file({ ...FORM, target_customers: [{ customer_id: c1, target_amount: '100000' }, { customer_id: c2, target_amount: '80000' }] });
+      expect(res.status).toBe(200);
+      const id = res.body.data.ma.id;
+      const t1 = tokenFor('tl.ma@getmeds.ph');
+      expect((await request(app).get(`/api/ma-approvals/${t1}`)).body.data.step.can_adjust_fund).toBe(false);
+      const tlTry = await request(app).post(`/api/ma-approvals/${t1}`).send({ decision: 'approve', note: 'less', approved_amount: 5000 });
+      expect(tlTry.status).toBe(403);
+      expect((await approve(t1)).status).toBe(200);
+
+      const t2 = tokenFor('vanessa@example.com');
+      expect((await request(app).get(`/api/ma-approvals/${t2}`)).body.data.step.can_adjust_fund).toBe(true);
+      expect((await request(app).post(`/api/ma-approvals/${t2}`).send({ decision: 'approve', approved_amount: 5000 })).status).toBe(400);
+      const ok = await request(app).post(`/api/ma-approvals/${t2}`).send({ decision: 'approve', note: 'Make it closed at 5,000 only.', approved_amount: 5000 });
+      expect(ok.status).toBe(200);
+      expect(ok.body.data.ma).toMatchObject({ total_requested: 5000, original_requested: 18000, fund_change_note: 'Make it closed at 5,000 only.' });
+
+      // The last approver after a Head cannot change it again.
+      expect((await request(app).get(`/api/ma-approvals/${tokenFor('naresh@example.com')}`)).body.data.step.can_adjust_fund).toBe(false);
+      const d = (await request(app).get(`/api/marketing/${id}`).set(auth(medrep))).body.data;
+      // 50,000 expected now, in the same shares as 100,000 : 80,000.
+      expect(d.ma.target_customers.map((t) => t.target_amount)).toEqual(['27777.77', '22222.23']);
+      expect(d.history.find((e) => e.action === 'fund_changed').note).toBe('Fund changed from ₱18,000.00 to ₱5,000.00: Make it closed at 5,000 only.');
+      expect(mails.some((m) => /fund approved at ₱5,000\.00/.test(m.subject))).toBe(true);
+    } finally {
+      await db.prepare('DELETE FROM customers WHERE id IN (?, ?)').run(c1, c2);
+    }
+  });
+
+  it('sets each client’s commitment date from the end date and the Department’s months (3 by default)', async () => {
+    const c1 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Months Test', 'credit', 'hospital')").run()).lastInsertRowid;
+    try {
+      expect((await request(app).get('/api/marketing/settings/commitment').set(auth(medrep))).body.data.default_months).toBe(3);
+      expect((await request(app).put('/api/marketing/settings/commitment').set(auth(medrep)).send({ department: '*', months: 6 })).status).toBe(403);
+      const set = await request(app).put('/api/marketing/settings/commitment').set(auth(admin)).send({ department: FORM.department, months: 6 });
+      expect(set.body.data.departments[FORM.department]).toBe(6);
+      const res = await file({ ...FORM, target_customers: [{ customer_id: c1, target_amount: '180000', commitment_date: '2030-01-01' }] });
+      expect(res.body.data.ma.target_customers[0].commitment_date).toBe('2027-06-12'); // Dec 12 + 6 months; a typed date is ignored
+    } finally {
+      await request(app).put('/api/marketing/settings/commitment').set(auth(admin)).send({ department: FORM.department, months: null });
+      await db.prepare('DELETE FROM customers WHERE id = ?').run(c1);
     }
   });
 

@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { Loader2, Plus, Trash2, ArrowUp, ArrowDown, Wand2, Eye, CheckCircle2, MinusCircle, GitBranch } from 'lucide-react';
 import client from '../../api/client';
 import { errText } from '../marketing/maShared';
+import MaCommitmentPanel from './MaCommitmentPanel';
 
 /**
  * Marketing approvers (Dec 3, 2026), Admin only. Who approves a Marketing Activity, step by step, per
@@ -158,6 +159,7 @@ const MarketingApproversPage = () => {
         can have its own steps, and anything without its own uses the level above. <b>Department</b>: each team's Zoho Department, locked
         on the MKTG form for its members. A change here also updates MKTGs still waiting for approval.
       </p>
+      <MaCommitmentPanel departments={data?.departments || []} />
 
       <div className="mt-5 grid md:grid-cols-4 gap-4">
         <div className="rounded-xl border border-slate-200 bg-white p-2 md:col-span-1 max-h-[75vh] overflow-y-auto">

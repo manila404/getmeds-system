@@ -120,6 +120,29 @@ const useTargetCheck = (ids, exclude) => useQuery({
   staleTime: 30_000
 });
 
+/** "2026-11-30" + 3 months → "2027-02-28" (same rule as the server's addMonths). */
+const addMonths = (ymd, n) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1 + n, 1));
+  const last = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return `${first.getUTCFullYear()}-${String(first.getUTCMonth() + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+};
+
+/**
+ * Dec 7, 2026: the commitment date is not typed: the activity's end date + the Department's months
+ * (Admin sets them in Marketing settings; 3 by default). Returns { months, date }.
+ */
+export const useCommitmentDate = (department, endDate) => {
+  const q = useQuery({
+    queryKey: ['marketing-commitment-settings'],
+    queryFn: () => client.get('/api/marketing/settings/commitment').then((r) => r.data?.data),
+    staleTime: 5 * 60_000
+  });
+  const months = q.data ? (q.data.departments?.[department] ?? q.data.default_months) : 3;
+  const ok = /^\d{4}-\d{2}-\d{2}$/.test(String(endDate || ''));
+  return { months, date: ok ? addMonths(endDate, months) : null };
+};
+
 const input = 'w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-getmeds-blue/30';
 
 /** Within this many centavos the amounts "add up" (fund × 10 cannot always hit an amount to the centavo). */
@@ -133,7 +156,7 @@ const sumOf = (list) => list.reduce((t, x) => t + (toCents(x.target_amount) || 0
  *   - fund already entered: when a client's amount takes the total over the expected return, a
  *     confirmation asks to raise the fund to match, or keep it and give this client what is left.
  */
-const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate = null, excludeId = null, disabled = false, fundDriven = false, onSetFund = null }) => {
+const TargetClients = ({ value = [], onChange, expectedReturn = null, commitment = null, excludeId = null, disabled = false, fundDriven = false, onSetFund = null }) => {
   const editable = Boolean(onChange);
   const expected = toCents(expectedReturn);
   const sum = sumOf(value);
@@ -191,8 +214,9 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate 
               <div className="min-w-0"><TargetChip t={t} /></div>
               <input className={input} inputMode="decimal" disabled={disabled} aria-label={`Target for ${t.name}`} placeholder="Amount"
                 value={t.target_amount ?? ''} onChange={(e) => edit(t.customer_id, 'target_amount', e.target.value)} onBlur={() => checkOver(t)} />
-              <input className={input} type="date" disabled={disabled} min={startDate || undefined} aria-label={`Commitment date for ${t.name}`}
-                value={t.commitment_date || ''} onChange={(e) => edit(t.customer_id, 'commitment_date', e.target.value)} />
+              <span className="text-sm text-ink-primary tabular-nums" title={commitment ? `The activity's end date + ${commitment.months} months` : undefined}>
+                {commitment?.date ? fmtDate(commitment.date) : <span className="text-xs text-ink-secondary">Set the end date</span>}
+              </span>
               <button type="button" disabled={disabled} onClick={() => commit(value.filter((x) => x.customer_id !== t.customer_id))}
                 aria-label={`Remove ${t.name}`} className="justify-self-end rounded-md p-1 text-ink-secondary hover:bg-slate-100 hover:text-red-700">
                 <X className="w-4 h-4" />

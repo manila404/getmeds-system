@@ -1636,6 +1636,19 @@ CREATE TABLE IF NOT EXISTS ma_target_docs (
   PRIMARY KEY (doc_type, doc_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ma_target_docs_ma ON ma_target_docs(ma_id, customer_id);
+-- Dec 7, 2026: how many months after the activity's end date a tagged client's commitment date
+-- falls, per Department ('*' = every other Department). Default 3 when nothing is set.
+CREATE TABLE IF NOT EXISTS ma_department_settings (
+  department TEXT PRIMARY KEY,
+  commitment_months INTEGER NOT NULL CHECK (commitment_months BETWEEN 1 AND 24),
+  updated_by INTEGER REFERENCES users(id),
+  updated_at TEXT
+);
+-- Dec 7, 2026: the Head (final approver) may approve a different fund, saying why. The amount the
+-- requester asked for is kept here; total_requested becomes the approved amount.
+ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS original_requested DOUBLE PRECISION;
+ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS fund_change_note TEXT;
+ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS fund_changed_by TEXT;
 CREATE INDEX IF NOT EXISTS idx_zoho_credit_notes_customer_date ON zoho_credit_notes(customer_id, date);
 ALTER TABLE ma_approval_steps DROP CONSTRAINT IF EXISTS ma_approval_steps_status_check;
 ALTER TABLE ma_approval_steps ADD CONSTRAINT ma_approval_steps_status_check CHECK (status IN (

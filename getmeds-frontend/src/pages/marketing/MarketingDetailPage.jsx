@@ -11,7 +11,7 @@ import IconAction from '../../components/ui/IconAction';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL, useMarketingLive } from './maShared';
 import RomiPanel from './RomiPanel';
-import TargetClients, { TargetProgress, TargetWarnings } from './TargetClients';
+import TargetClients, { TargetProgress, TargetWarnings, useCommitmentDate } from './TargetClients';
 import FilePreview from './FilePreview';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
@@ -58,9 +58,9 @@ const DECIDED_TOAST = {
   return: 'Returned to the requester for revision. They are told what to fix.',
   reject: 'Rejected. The requester is told why.'
 };
-function DecidePanel({ maId, step, onDone }) {
+function DecidePanel({ maId, step, fund, onDone }) {
   const decide = useMutation({
-    mutationFn: ({ decision, note }) => client.post(`/api/marketing/${maId}/decide`, { decision, note }).then((r) => r.data?.data),
+    mutationFn: ({ decision, note, amount }) => client.post(`/api/marketing/${maId}/decide`, { decision, note, approved_amount: amount }).then((r) => r.data?.data),
     onSuccess: (_res, { decision }) => { toast.success(DECIDED_TOAST[decision]); onDone(); },
     onError: (err) => toast.error(errText(err, 'That did not work.'), { duration: 9000 })
   });
@@ -71,7 +71,8 @@ function DecidePanel({ maId, step, onDone }) {
       {step.for_head
         ? <p className="mt-1 text-sm text-ink-secondary">You decide this for <b>{step.for_head}</b> as their assistant (<b>{step.label}</b>). It is recorded as yours, for {step.for_head}, and they are told.</p>
         : <p className="mt-1 text-sm text-ink-secondary">You approve this as <b>{step.label}</b>. You can decide here or from the email; whichever comes first counts.</p>}
-      <DecisionControls busy={decide.isPending} onDecide={(decision, note) => decide.mutateAsync({ decision, note }).catch(() => {})} />
+      <DecisionControls busy={decide.isPending} canAdjustFund={step.can_adjust_fund} fund={fund}
+        onDecide={(decision, note, amount) => decide.mutateAsync({ decision, note, amount }).catch(() => {})} />
     </section>
   );
 }
@@ -91,7 +92,9 @@ const ACTION_TEXT = {
   advance_posted: ['Advance released and posted to Zoho', 'text-emerald-700'],
   liquidation_filed: ['Liquidation filed', 'text-ink-primary'],
   liquidation_returned: ['Liquidation returned by Finance', 'text-amber-700'],
-  liquidation_posted: ['Liquidation posted to Zoho · closed', 'text-emerald-700']
+  liquidation_posted: ['Liquidation posted to Zoho · closed', 'text-emerald-700'],
+  fund_changed: ['Fund changed on approval', 'text-sky-700'],
+  targets_tagged: ['Target clients changed', 'text-slate-600']
 };
 function HistoryList({ events }) {
   if (!events?.length) return <p className="text-sm text-ink-secondary">Nothing recorded yet.</p>;
@@ -201,6 +204,7 @@ const MarketingDetailPage = () => {
   // only until the first approval (then by returning the form), see backend canTagTargets.
   const [taggingOpen, setTaggingOpen] = useState(false);
   const [tags, setTags] = useState([]);
+  const commitment = useCommitmentDate(data?.ma?.department, data?.ma?.end_date);
   const saveTags = useMutation({
     mutationFn: (list) => client.put(`/api/marketing/${id}/targets`, { target_customers: list.map((t) => ({ customer_id: t.customer_id, target_amount: t.target_amount, commitment_date: t.commitment_date })) }).then((r) => r.data?.data),
     onSuccess: () => { refresh(); setTaggingOpen(false); toast.success('Target clients saved.'); },
@@ -305,7 +309,15 @@ const MarketingDetailPage = () => {
           <div className="flex flex-col items-start sm:items-end gap-2 w-full sm:w-auto">
             <div className="flex items-center justify-between sm:justify-end gap-3 w-full sm:w-auto">
               <span className={`shrink-0 whitespace-nowrap px-3 py-1 rounded-full text-sm font-semibold border ${statusCls}`}>{statusLabel}</span>
-              <p className="shrink-0 whitespace-nowrap text-xl font-bold text-ink-primary">{peso(ma.total_requested)}</p>
+              <div className="shrink-0 text-right">
+                <p className="whitespace-nowrap text-xl font-bold text-ink-primary">{peso(ma.total_requested)}</p>
+                {/* Dec 7, 2026: the Head approved another amount than requested. */}
+                {ma.original_requested != null && Number(ma.original_requested) !== Number(ma.total_requested) && (
+                  <p className="text-xs text-ink-secondary whitespace-nowrap" title={ma.fund_change_note || ''}>
+                    Requested <span className="line-through">{peso(ma.original_requested)}</span>{ma.fund_changed_by ? ` · approved by ${ma.fund_changed_by}` : ''}
+                  </p>
+                )}
+              </div>
             </div>
             {/* Dec 4, 2026: icon-only actions; each shows its name on hover (components/ui/IconAction.jsx). */}
             <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
@@ -460,7 +472,7 @@ const MarketingDetailPage = () => {
                   {taggingOpen ? (
                     <div className="space-y-2">
                       <TargetClients value={tags} onChange={setTags} expectedReturn={data.romi?.projected?.target?.expected_return}
-                        startDate={ma.start_date} excludeId={ma.id} disabled={saveTags.isPending} />
+                        commitment={commitment} excludeId={ma.id} disabled={saveTags.isPending} />
                       <div className="flex gap-2">
                         <button type="button" disabled={saveTags.isPending} onClick={() => saveTags.mutate(tags)}
                           className="px-3 py-1.5 rounded-md bg-getmeds-blue text-white text-xs font-semibold hover:bg-getmeds-blue-hover disabled:opacity-50">
@@ -508,7 +520,14 @@ const MarketingDetailPage = () => {
                   </table>
                 </div>
               )}
-              <p className="mt-3 text-right text-sm font-bold text-ink-primary">Total fund requested: {peso(ma.total_requested)}</p>
+              <p className="mt-3 text-right text-sm font-bold text-ink-primary">
+                {ma.original_requested != null && Number(ma.original_requested) !== Number(ma.total_requested)
+                  ? `Fund approved: ${peso(ma.total_requested)} (requested ${peso(ma.original_requested)})`
+                  : `Total fund requested: ${peso(ma.total_requested)}`}
+              </p>
+              {ma.fund_change_note && Number(ma.original_requested) !== Number(ma.total_requested) && (
+                <p className="mt-1 text-right text-xs text-ink-secondary">Why: {ma.fund_change_note}{ma.fund_changed_by ? ` (${ma.fund_changed_by})` : ''}</p>
+              )}
               {ma.roi_items?.length > 0 && (
                 <div className="mt-5 overflow-x-auto">
                   <table className="min-w-full divide-y divide-slate-200 text-sm">
@@ -698,7 +717,7 @@ const MarketingDetailPage = () => {
         ))}
       </div>
 
-      {can.decide && myStep && <DecidePanel maId={ma.id} step={myStep} onDone={refresh} />}
+      {can.decide && myStep && <DecidePanel maId={ma.id} step={myStep} fund={ma.total_requested} onDone={refresh} />}
 
       <div className="bg-white shadow rounded-lg p-4">
         <p className="text-xs font-semibold text-ink-secondary uppercase tracking-wide mb-3">Approvers{ma.round > 1 ? ` · round ${ma.round}` : ''}</p>

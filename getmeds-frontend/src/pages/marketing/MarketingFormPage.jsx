@@ -11,7 +11,7 @@ import DraftBanner from '../../components/ui/DraftBanner';
 import client from '../../api/client';
 import { peso, errText, checkFiles, uploadMaFile } from './maShared';
 import RomiPanel, { TargetRow } from './RomiPanel';
-import TargetClients from './TargetClients';
+import TargetClients, { useCommitmentDate } from './TargetClients';
 
 /**
  * New Marketing Activity (Dec 3, 2026): the MKTG request form. Same questions as the old Google Form
@@ -104,6 +104,7 @@ const MarketingFormPage = () => {
   const [targets, setTargets] = useState([]);
   // Dec 7, 2026: while the fund is blank, the target clients' total sets it (÷ 10); typing a fund stops that.
   const [fundAuto, setFundAuto] = useState(!editing);
+  const commitment = useCommitmentDate(f.department, f.end_date);
   const setFundFromTargets = (cents) => {
     setF((s) => ({ ...s, total_requested: cents > 0 ? (Math.ceil(cents / 10) / 100).toFixed(2) : '' }));
   };
@@ -382,8 +383,8 @@ const MarketingFormPage = () => {
       {/* Dec 7, 2026 (Van): after the fund, so each client's amount is allocated from it. */}
       <Section title="Target clients and commitments">
         <Field title="Tag target clients"
-          hint="The hospitals, doctors and other clients the expected return (fund × 10) is to come from. For each one, enter the amount you commit them to and the commitment date; the amounts add up to the expected return. If the fund is still blank, it is set from their total. Their Zoho invoices from the fund's release to that date count toward it. Your Team Lead and Head approve these with the form.">
-          <TargetClients value={targets} onChange={setTargets} expectedReturn={total > 0 ? target.expected_return : null} startDate={f.start_date || null}
+          hint={`The hospitals, doctors and other clients the expected return (fund × 10) is to come from. For each one, enter the amount you commit them to; the amounts add up to the expected return. If the fund is still blank, it is set from their total. The commitment date is ${commitment.months} months after the activity's end date: their Zoho invoices from the fund's release to that date count toward it. Your Team Lead and Head approve these with the form.`}>
+          <TargetClients value={targets} onChange={setTargets} expectedReturn={total > 0 ? target.expected_return : null} commitment={commitment}
             excludeId={editing ? editId : null} fundDriven={fundAuto} onSetFund={setFundFromTargets} />
         </Field>
       </Section>

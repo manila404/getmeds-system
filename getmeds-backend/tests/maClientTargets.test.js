@@ -73,8 +73,15 @@ test('the amounts must add up to fund × 10, each with a commitment date on or a
   // A fund set from the clients' total ÷ 10 (rounded up): 100.05 → fund 10.01 → expected 100.10, close enough.
   expect(await targets.parse([{ customer_id: cA, target_amount: '100.05', commitment_date: '2027-01-31' }], { ...ctx, fund: 10.01 })).toHaveLength(1);
   await expect(targets.parse([{ customer_id: cA, target_amount: '100.00', commitment_date: '2027-01-31' }], { ...ctx, fund: 10.01 })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
-  await expect(targets.parse([{ customer_id: cA, target_amount: '300000' }], ctx)).rejects.toThrow(/commitment date/);
-  await expect(targets.parse([{ customer_id: cA, target_amount: '300000', commitment_date: '2026-10-01' }], ctx)).rejects.toThrow(/before the activity starts/);
+  // The commitment date is the end date + 3 months, whatever is sent; the last day of a short month.
+  expect(ok.map((t) => t.commitment_date)).toEqual(['2027-02-02', '2027-02-02']);
+  expect(targets.addMonths('2026-11-30', 3)).toBe('2027-02-28');
+  expect(targets.addMonths('2026-12-31', 2)).toBe('2027-02-28');
+});
+
+test('a fund changed on approval scales each client to the new expected return, in the same shares', () => {
+  const out = targets.rescale([{ customer_id: 1, target_amount: '100000.00' }, { customer_id: 2, target_amount: '80000.00' }], 5000);
+  expect(out.map((t) => t.target_amount)).toEqual(['27777.77', '22222.23']);
 });
 
 test('each client against its own target, from the release to its commitment date', async () => {

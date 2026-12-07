@@ -41,7 +41,7 @@ const MaApprovalPage = () => {
     retry: false
   });
   const decide = useMutation({
-    mutationFn: ({ decision, note }) => client.post(`/api/ma-approvals/${token}`, { decision, note: note || undefined }).then((r) => r.data?.data),
+    mutationFn: ({ decision, note, amount }) => client.post(`/api/ma-approvals/${token}`, { decision, note: note || undefined, approved_amount: amount }).then((r) => r.data?.data),
     onSuccess: () => refetch(),
     onError: () => refetch()
   });
@@ -64,6 +64,9 @@ const MaApprovalPage = () => {
               <h1 className="text-xl font-semibold text-slate-900 mt-1">{ma.number} · {ma.title}</h1>
               <p className="text-sm text-slate-600 mt-1">Requested by {ma.requester_name} · {ma.department}{ma.area ? ` · ${ma.area}` : ''}</p>
               <p className="text-2xl font-semibold mt-3">{peso(ma.total_requested)}</p>
+              {ma.original_requested != null && Number(ma.original_requested) !== Number(ma.total_requested) && (
+                <p className="text-xs text-slate-600">Requested {peso(ma.original_requested)}; changed by {ma.fund_changed_by}: {ma.fund_change_note}</p>
+              )}
               <dl className="mt-3">
                 <Row k="Type of activity">{(ma.activity_types || []).join(', ')}</Row>
                 <Row k="Purpose">{ma.purpose}</Row>
@@ -132,7 +135,8 @@ const MaApprovalPage = () => {
                 <>
                   <p className="text-sm">You are deciding as <b>{data.step.approver_name}</b> ({data.step.label}). This link works once and expires {fmtDateTime(data.step.expires_at)}.</p>
                   {decide.isError && <p className="mt-2 text-sm text-red-700">{errText(decide.error, 'That did not work.')}</p>}
-                  <DecisionControls busy={decide.isPending} onDecide={(decision, note) => decide.mutateAsync({ decision, note }).catch(() => {})} />
+                  <DecisionControls busy={decide.isPending} canAdjustFund={data.step.can_adjust_fund} fund={ma.total_requested}
+                    onDecide={(decision, note, amount) => decide.mutateAsync({ decision, note, amount }).catch(() => {})} />
                 </>
               ) : data.state === 'decided' ? (
                 <p className={`text-sm font-semibold ${DECIDED_TEXT[data.step.status]?.[1] || ''}`}>

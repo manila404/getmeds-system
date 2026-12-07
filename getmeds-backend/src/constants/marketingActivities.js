@@ -71,6 +71,9 @@ const DEFAULT_ROUTE = '*';
 const COST_ROLES = ['finance', 'management', 'admin'];
 // Dec 5, 2026: expected return of an activity = fund requested × this (services/romi.js target).
 const ROI_TARGET_MULTIPLIER = 10;
+// Dec 7, 2026: a tagged client's commitment date = the activity's end date + this many months, unless
+// Admin sets another number for the Department (Marketing settings).
+const DEFAULT_COMMITMENT_MONTHS = 3;
 
 /**
  * Dec 4, 2026: what the fund is for, one choice per MKTG.
@@ -103,6 +106,6 @@ const ROMI_COST_INCLUDES_VAT = true;
 
 module.exports = {
   JOURNAL_FIELD_IDS, DEPARTMENTS, COMPANIES, PICS, ACTIVITY_TYPES, NOTES_MAX,
-  ZOHO_MAX_ATTACHMENTS, ZOHO_MAX_ATTACHMENT_BYTES, DEFAULT_ROUTE, COST_ROLES, ROMI_COST_INCLUDES_VAT, ROI_TARGET_MULTIPLIER,
+  ZOHO_MAX_ATTACHMENTS, ZOHO_MAX_ATTACHMENT_BYTES, DEFAULT_ROUTE, COST_ROLES, ROMI_COST_INCLUDES_VAT, ROI_TARGET_MULTIPLIER, DEFAULT_COMMITMENT_MONTHS,
   REQUEST_TYPES, BANK_REQUIRED_FOR, BANK_NAMES
 };
