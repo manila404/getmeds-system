@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, Search } from 'lucide-react';
+import { ArrowLeft, Loader2, Search, Users, CheckCircle2, Wallet, AlertTriangle, ChevronDown } from 'lucide-react';
 import client from '../../api/client';
 import { peso, errText } from './maShared';
 import { TargetChip, CyclePill, CYCLE_STATUS } from './TargetClients';
@@ -15,6 +15,163 @@ import { TargetChip, CyclePill, CYCLE_STATUS } from './TargetClients';
 const FILTERS = [
   ['', 'All'], ['in_progress', 'In progress'], ['missed', 'Missed'], ['reached', 'Reached'], ['not_released', 'Not released'], ['attention', 'Needs fixing']
 ];
+/**
+ * Dec 7, 2026: the dashboard above the list. Status colours are each shown with their name and
+ * count (never colour alone); one hue for money progress; every figure is clickable to filter.
+ */
+const STATUS_ORDER = [
+  ['reached', 'Reached', 'bg-emerald-500'],
+  ['in_progress', 'In progress', 'bg-sky-500'],
+  ['missed', 'Missed', 'bg-red-500'],
+  ['not_released', 'Fund not released', 'bg-slate-300'],
+  ['attention', 'Needs fixing', 'bg-amber-400']
+];
+const pct = (a, b) => (b > 0 ? Math.round((a / b) * 100) : 0);
+const pesoShort = (n) => {
+  const v = Number(n) || 0;
+  if (v >= 1e6) return `₱${(v / 1e6).toFixed(v >= 1e7 ? 1 : 2)}M`;
+  if (v >= 1e3) return `₱${(v / 1e3).toFixed(v >= 1e5 ? 0 : 1)}K`;
+  return peso(v);
+};
+
+const Tile = ({ icon: Icon, label, value, sub, tone = 'text-getmeds-blue bg-sky-50', children, onClick, active }) => (
+  <button type="button" onClick={onClick} disabled={!onClick}
+    className={`text-left rounded-xl border bg-white p-4 transition-colors ${active ? 'border-getmeds-blue ring-1 ring-getmeds-blue' : 'border-slate-200'} ${onClick ? 'hover:border-slate-300' : 'cursor-default'}`}>
+    <span className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-ink-secondary">
+      <span className={`rounded-md p-1 ${tone}`}><Icon className="w-3.5 h-3.5" /></span>{label}
+    </span>
+    <span className="mt-2 block text-2xl font-bold text-ink-primary tabular-nums">{value}</span>
+    {sub && <span className="mt-0.5 block text-xs text-ink-secondary">{sub}</span>}
+    {children}
+  </button>
+);
+
+const Dashboard = ({ rows, counts, onStatus, status, onTeam, teamKey }) => {
+  const tracked = rows.length;
+  const released = rows.filter((r) => ['reached', 'in_progress', 'missed', 'not_linked'].includes(r.status));
+  const target = released.reduce((a, r) => a + Number(r.target_amount || 0), 0);
+  const counted = released.reduce((a, r) => a + Number(r.counted || 0), 0);
+  const mktgs = new Set(rows.map((r) => r.ma_id)).size;
+  const attention = (counts.missed || 0) + (counts.attention || 0);
+  const segs = STATUS_ORDER.map(([k, label, cls]) => ({ k, label, cls, n: counts[k] || 0 })).filter((x) => x.n > 0);
+
+  const byTeam = useMemo(() => {
+    const m = new Map();
+    for (const r of rows) {
+      const k = teamKey(r);
+      const x = m.get(k) || { team: k, cycles: 0, reached: 0, missed: 0, target: 0, counted: 0 };
+      x.cycles += 1;
+      if (r.status === 'reached') x.reached += 1;
+      if (r.status === 'missed') x.missed += 1;
+      if (['reached', 'in_progress', 'missed', 'not_linked'].includes(r.status)) { x.target += Number(r.target_amount || 0); x.counted += Number(r.counted || 0); }
+      m.set(k, x);
+    }
+    return [...m.values()].sort((a, b) => b.target - a.target || b.cycles - a.cycles);
+  }, [rows, teamKey]);
+
+  const watch = rows
+    .filter((r) => r.status === 'missed' || (r.status === 'in_progress' && r.days_left != null && r.days_left <= 30))
+    .sort((a, b) => (a.status === b.status ? String(a.commitment_date).localeCompare(String(b.commitment_date)) : a.status === 'missed' ? -1 : 1))
+    .slice(0, 6);
+
+  return (
+    <div className="mt-5 space-y-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <Tile icon={Users} label="Clients tracked" value={tracked} sub={`on ${mktgs} MKTG${mktgs === 1 ? '' : 's'}`} onClick={() => onStatus('')} active={status === ''} />
+        <Tile icon={CheckCircle2} label="Reached" tone="text-emerald-700 bg-emerald-50" value={counts.reached || 0}
+          sub={released.length ? `${pct(counts.reached || 0, released.length)}% of ${released.length} released` : 'none released yet'}
+          onClick={() => onStatus('reached')} active={status === 'reached'} />
+        <Tile icon={Wallet} label="Return counted" value={pesoShort(counted)} sub={target ? `of ${peso(target)} committed (released funds)` : 'counts after Finance releases a fund'}>
+          {target > 0 && (
+            <span className="mt-2 block h-1.5 rounded-full bg-slate-100 overflow-hidden" title={`${peso(counted)} of ${peso(target)} (${pct(counted, target)}%)`}>
+              <span className="block h-full bg-getmeds-blue rounded-full" style={{ width: `${Math.min(100, pct(counted, target))}%` }} />
+            </span>
+          )}
+        </Tile>
+        <Tile icon={AlertTriangle} label="Needs attention" tone="text-amber-800 bg-amber-50" value={attention}
+          sub={`${counts.missed || 0} missed · ${counts.attention || 0} needs fixing`}
+          onClick={() => onStatus(counts.missed ? 'missed' : 'attention')} active={status === 'missed' || status === 'attention'} />
+      </div>
+
+      {tracked > 0 && (
+        <div className="rounded-xl border border-slate-200 bg-white p-4">
+          <p className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">Where the clients stand</p>
+          <div className="mt-2 flex h-3 w-full gap-[2px] overflow-hidden rounded-full" role="img"
+            aria-label={segs.map((x) => `${x.label}: ${x.n}`).join(', ')}>
+            {segs.map((x) => (
+              <button key={x.k} type="button" onClick={() => onStatus(x.k)} title={`${x.label}: ${x.n} of ${tracked}`}
+                className={`${x.cls} h-full first:rounded-l-full last:rounded-r-full hover:opacity-80`} style={{ width: `${(x.n / tracked) * 100}%` }} />
+            ))}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
+            {STATUS_ORDER.map(([k, label, cls]) => (
+              <button key={k} type="button" onClick={() => onStatus(k)}
+                className={`inline-flex items-center gap-1.5 text-xs ${status === k ? 'font-semibold text-ink-primary' : 'text-ink-secondary hover:text-ink-primary'}`}>
+                <span className={`h-2.5 w-2.5 rounded-sm ${cls}`} aria-hidden="true" />{label} <span className="tabular-nums font-semibold text-ink-primary">{counts[k] || 0}</span>
+              </button>
+            ))}
+          </div>
+          {(counts.attention || 0) > 0 && (
+            <p className="mt-2 text-xs text-amber-900">
+              {counts.attention} client{counts.attention === 1 ? ' has' : 's have'} no amount yet (tagged before per-client targets). The MedRep fills it in with
+              <span className="font-semibold"> Edit tags</span> on the MKTG, or the approver returns the form.
+            </p>
+          )}
+        </div>
+      )}
+
+      {tracked > 0 && (
+        <div className="grid lg:grid-cols-5 gap-4">
+          <div className="lg:col-span-3 rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">By team</p>
+            <p className="text-[11px] text-ink-secondary">Return counted against what was committed on released funds. Click a team to filter.</p>
+            <ul className="mt-3 space-y-2.5">
+              {byTeam.map((x) => (
+                <li key={x.team}>
+                  <button type="button" onClick={() => onTeam(x.team)} className="w-full text-left group" title={`${x.team}: ${peso(x.counted)} of ${peso(x.target)}`}>
+                    <span className="flex items-baseline justify-between gap-2 text-sm">
+                      <span className="font-semibold text-ink-primary group-hover:text-getmeds-blue truncate">{x.team}</span>
+                      <span className="shrink-0 text-xs text-ink-secondary tabular-nums">
+                        {x.reached} of {x.cycles} reached{x.missed ? ` · ${x.missed} missed` : ''} · {x.target ? `${pct(x.counted, x.target)}%` : 'not released'}
+                      </span>
+                    </span>
+                    <span className="mt-1 block h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <span className="block h-full rounded-full bg-getmeds-blue" style={{ width: `${x.target ? Math.min(100, pct(x.counted, x.target)) : 0}%` }} />
+                    </span>
+                    <span className="mt-0.5 block text-[11px] text-ink-secondary tabular-nums">{peso(x.counted)} of {peso(x.target)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div className="lg:col-span-2 rounded-xl border border-slate-200 bg-white p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-ink-secondary">To watch</p>
+            <p className="text-[11px] text-ink-secondary">Missed, and due within 30 days.</p>
+            {watch.length ? (
+              <ul className="mt-3 divide-y divide-slate-100">
+                {watch.map((r) => (
+                  <li key={`${r.ma_id}-${r.customer_id}`} className="py-2">
+                    <Link to={`/marketing/${r.ma_id}`} className="block group">
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm font-semibold text-ink-primary group-hover:text-getmeds-blue">{r.name}</span>
+                        <CyclePill status={r.status} />
+                      </span>
+                      <span className="block text-[11px] text-ink-secondary tabular-nums">
+                        {r.number} · {r.requester} · {peso(r.achieved || 0)} of {peso(r.target_amount)} ·{' '}
+                        {r.status === 'missed' ? `missed ${fmtDate(r.commitment_date)}` : `${r.days_left} day${r.days_left === 1 ? '' : 's'} left`}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : <p className="mt-3 text-sm text-ink-secondary">Nothing missed or due soon.</p>}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 const fmtDate = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }) : '—');
 
 const ClientTargetsPage = () => {
@@ -43,6 +200,15 @@ const ClientTargetsPage = () => {
     const s = q.trim().toLowerCase();
     return [r.name, r.number, r.requester, r.title, r.department, teamKey(r)].some((v) => String(v || '').toLowerCase().includes(s));
   });
+  const [howOpen, setHowOpen] = useState(false);
+  // The dashboard follows the team picked, not the status or search (those narrow the list only).
+  const teamRows = team ? all.filter((r) => teamKey(r) === team) : all;
+  const teamCounts = useMemo(() => {
+    const c = {};
+    for (const r of teamRows) c[r.status] = (c[r.status] || 0) + 1;
+    c.attention = (c.not_linked || 0) + (c.no_commitment || 0);
+    return c;
+  }, [teamRows]);
   const totals = rows.reduce((t, r) => ({ target: t.target + Number(r.target_amount || 0), counted: t.counted + Number(r.counted || 0) }), { target: 0, counted: 0 });
 
   return (
@@ -50,12 +216,25 @@ const ClientTargetsPage = () => {
       <Link to="/marketing" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-secondary hover:text-ink-primary"><ArrowLeft className="w-3.5 h-3.5" /> Marketing Activities</Link>
       <h1 className="text-2xl font-semibold text-ink-primary mt-1">Client targets</h1>
       <p className="text-sm text-ink-secondary mt-1 max-w-3xl">
+        Is each funded client paying back what its MedRep committed to? Every client counts up to its own target, so one big buyer
+        doesn&apos;t hide the others.{' '}
+        <button type="button" onClick={() => setHowOpen((v) => !v)} className="inline-flex items-center gap-0.5 font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
+          How it&apos;s counted <ChevronDown className={`w-3.5 h-3.5 transition-transform ${howOpen ? 'rotate-180' : ''}`} />
+        </button>
+      </p>
+      {howOpen && (
+      <p className="text-xs text-ink-secondary mt-2 max-w-3xl rounded-lg bg-slate-50 border border-slate-200 p-3">
         Each tagged client against the amount and commitment date its MedRep committed to. Sales are the client&apos;s Zoho invoices,
         less credit notes (VAT included), from the day Finance released the fund to the commitment date. Each invoice is tied to one MKTG
         by its Reference# (SO / GM order), in date order until the target is reached; later invoices go to the client&apos;s next MKTG.
         A client counts only up to its own target, so one big buyer doesn&apos;t cover the others. A client is ready for another fund once
         it reaches its target.
       </p>
+      )}
+
+      {!query.isLoading && !query.isError && (
+        <Dashboard rows={teamRows} counts={teamCounts} status={status} onStatus={setStatus} onTeam={setTeam} teamKey={teamKey} />
+      )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {FILTERS.map(([k, label]) => (

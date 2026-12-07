@@ -445,7 +445,8 @@ const MarketingFormPage = () => {
           <Plus size={14} /> Add product
         </button>
         <div className="mt-3 grid sm:grid-cols-3 gap-3 items-end">
-          <Field title="Expected returns (%)" hint="Share of the quantity expected to come back. Leave blank for none.">
+          <Field title="Goods expected to be returned (%)"
+            hint="The share of the goods you expect clients to SEND BACK (returned stock). Usually 0. This is not a success or prescription rate: 100% means everything comes back and the expected sales become ₱0.">
             <input className={input} type="number" min="0" max="100" step="0.01" value={returnsPct} onChange={(e) => setReturnsPct(e.target.value)} placeholder="0" />
           </Field>
           <p className="sm:col-span-2 text-[11px] text-ink-secondary">Selling prices are as billed (VAT included). The ROMI below takes VAT, discounts and returns out, and uses product costs only Finance can see.</p>

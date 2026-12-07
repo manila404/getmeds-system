@@ -547,7 +547,7 @@ const MarketingDetailPage = () => {
               )}
               {/* Dec 4, 2026: the ROMI as the server works it out (services/romi.js), cut to what this viewer may see. */}
               {data.romi?.projected && <div className="mt-3"><RomiPanel r={data.romi.projected} compact /></div>}
-              <dl className="mt-2"><Row k="ROI remarks">{ma.roi_remarks}</Row>{Number(ma.roi_returns_pct) > 0 && <Row k="Expected returns">{`${ma.roi_returns_pct}% of the quantity`}</Row>}</dl>
+              <dl className="mt-2"><Row k="ROI remarks">{ma.roi_remarks}</Row>{Number(ma.roi_returns_pct) > 0 && <Row k="Goods expected to be returned">{`${ma.roi_returns_pct}% of the quantity${Number(ma.roi_returns_pct) >= 100 ? ' (all of it, so the expected sales are ₱0)' : ''}`}</Row>}</dl>
             </div>
           )}
 

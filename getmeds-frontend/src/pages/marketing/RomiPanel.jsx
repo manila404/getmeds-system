@@ -126,7 +126,7 @@ const RomiPanel = ({ r, compact = false }) => {
         <p className="flex items-start gap-1.5 text-[11px] text-ink-secondary">
           <Info className="h-3.5 w-3.5 mt-0.5 shrink-0" />
           Selling prices are taken as billed (VAT included); VAT is taken out to get net sales.
-          {Number(r.basis.returns_pct) > 0 ? ` Expected returns of ${pctOf(r.basis.returns_pct)} are taken off the quantity.` : ''}
+          {Number(r.basis.returns_pct) > 0 ? ` Goods expected to be returned (${pctOf(r.basis.returns_pct)}) are taken off the quantity.` : ''}
           {' '}Projected figures are estimates from the MKTG form, not actual results.
         </p>
       )}
