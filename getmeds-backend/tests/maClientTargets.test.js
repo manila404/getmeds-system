@@ -1,0 +1,109 @@
+/**
+ * Dec 7, 2026 — each tagged client of a Marketing Activity against its own target and commitment
+ * date (services/maClientTargets.js).
+ *
+ *   - sales count from the fund's release to the commitment date, less credit notes, drafts/voids out
+ *   - each client counts up to its own target: a big buyer does not hide a client with no sales
+ *   - a client tagged again while an earlier cycle is not reached → a warning; reached → none
+ *   - alerts only when the commitment date passes (missed) or the target is reached, once each
+ */
+const db = require('../src/db/database');
+const targets = require('../src/services/maClientTargets');
+
+const stamp = Date.now();
+const ZA = `ZA${stamp}`;
+const ZB = `ZB${stamp}`;
+let rep, cA, cB, cC, ma1, ma2;
+
+async function insertMa(fields) {
+  const n = (await db.prepare('SELECT COALESCE(MAX(ma_number), 0) + 1 AS n FROM ma_requests').get()).n;
+  const r = await db.prepare(
+    `INSERT INTO ma_requests (ma_number, status, requester_id, department, activity_types, title, purpose, description, target_client, target_location,
+       start_date, end_date, total_requested, advance_posted_at, target_customers)
+     VALUES (?, ?, ?, 'MSA', '["Dinner"]', ?, 'p', 'd', 'c', 'l', '2026-11-01', '2026-11-02', ?, ?, ?)`
+  ).run(n, fields.status, rep, `CT ${stamp}`, fields.fund, fields.released || null, JSON.stringify(fields.tags));
+  return r.lastInsertRowid;
+}
+const inv = (id, zid, date, total, status = 'paid') => db.prepare(
+  'INSERT INTO zoho_invoices (invoice_id, date, customer_id, status, total) VALUES (?, ?, ?, ?, ?)'
+).run(`${id}-${stamp}`, date, zid, status, total);
+
+beforeAll(async () => {
+  rep = (await db.prepare("INSERT INTO users (name, email, password_hash, role, approval_status) VALUES (?, ?, 'x', 'medrep', 'approved')")
+    .run(`CT rep ${stamp}`, `ct-${stamp}@getmeds.ph`)).lastInsertRowid;
+  cA = (await db.prepare("INSERT INTO customers (name, type, category, zoho_contact_id) VALUES (?, 'credit', 'hospital', ?)").run(`CT Big Hospital ${stamp}`, ZA)).lastInsertRowid;
+  cB = (await db.prepare("INSERT INTO customers (name, type, category, zoho_contact_id) VALUES (?, 'credit', 'doctor', ?)").run(`CT Quiet Doctor ${stamp}`, ZB)).lastInsertRowid;
+  cC = (await db.prepare("INSERT INTO customers (name, type, category) VALUES (?, 'credit', 'hospital')").run(`CT No Zoho ${stamp}`)).lastInsertRowid;
+  // Released Nov 3 (Manila); fund 30,000 → expected 300,000.
+  ma1 = await insertMa({
+    status: 'closed', fund: 30000, released: '2026-11-03T02:00:00.000Z',
+    tags: [
+      { customer_id: cA, name: 'A', category: 'hospital', target_amount: '200000.00', commitment_date: '2026-11-30' },
+      { customer_id: cB, name: 'B', category: 'doctor', target_amount: '80000.00', commitment_date: '2026-11-30' },
+      { customer_id: cC, name: 'C', category: 'hospital', target_amount: '20000.00', commitment_date: '2027-01-31' }
+    ]
+  });
+  await inv('before', ZA, '2026-11-01', 999999);    // before the release: not counted
+  await inv('a1', ZA, '2026-11-10', 450000);
+  await inv('a2', ZA, '2026-11-20', 50000, 'void');  // void: not counted
+  await inv('b1', ZB, '2026-11-12', 30000);
+  await inv('b2', ZB, '2026-12-02', 90000);          // after B's commitment date: not counted
+  await db.prepare("INSERT INTO zoho_credit_notes (creditnote_id, date, customer_id, status, total) VALUES (?, '2026-11-15', ?, 'open', 5000)").run(`cn-${stamp}`, ZB);
+});
+
+afterAll(async () => {
+  await db.prepare('DELETE FROM ma_requests WHERE requester_id = ?').run(rep);
+  await db.prepare('DELETE FROM zoho_invoices WHERE invoice_id LIKE ?').run(`%-${stamp}`);
+  await db.prepare('DELETE FROM zoho_credit_notes WHERE creditnote_id LIKE ?').run(`%-${stamp}`);
+  await db.prepare('DELETE FROM notifications WHERE recipient_id = ?').run(rep);
+  await db.prepare('DELETE FROM customers WHERE id = ANY(?)').run([[cA, cB, cC]]);
+  await db.prepare('DELETE FROM users WHERE id = ?').run(rep);
+});
+
+test('the amounts must add up to fund × 10, each with a commitment date on or after the start', async () => {
+  const ctx = { fund: 30000, start_date: '2026-11-01', end_date: '2026-11-02' };
+  const ok = await targets.parse([{ customer_id: cA, target_amount: '250,000', commitment_date: '2027-01-31' }, { customer_id: cB, target_amount: 50000, commitment_date: '2027-01-31' }], ctx);
+  expect(ok.map((t) => t.target_amount)).toEqual(['250000.00', '50000.00']);
+  await expect(targets.parse([{ customer_id: cA, target_amount: '250000', commitment_date: '2027-01-31' }], ctx)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  await expect(targets.parse([{ customer_id: cA, target_amount: '300000' }], ctx)).rejects.toThrow(/commitment date/);
+  await expect(targets.parse([{ customer_id: cA, target_amount: '300000', commitment_date: '2026-10-01' }], ctx)).rejects.toThrow(/before the activity starts/);
+});
+
+test('each client against its own target, from the release to its commitment date', async () => {
+  const ma = await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(ma1);
+  const { rows, summary } = await targets.progress(ma, { today: '2026-12-07' });
+  const by = Object.fromEntries(rows.map((r) => [r.customer_id, r]));
+  expect(by[cA]).toMatchObject({ status: 'reached', achieved: '450000.00', counted: '200000.00', window_from: '2026-11-03', window_to: '2026-11-30' });
+  expect(by[cB]).toMatchObject({ status: 'missed', invoiced: '30000.00', credited: '5000.00', achieved: '25000.00', remaining: '55000.00' });
+  expect(by[cC]).toMatchObject({ status: 'not_linked', zoho_linked: false });
+  // The big buyer counts only up to its own 200,000: 200,000 + 25,000, not 475,000.
+  expect(summary).toMatchObject({ reached: 1, missed: 1, not_linked: 1, counted_total: '225000.00', expected_return: '300000.00' });
+});
+
+test('tagging a client again warns while its earlier cycle is not reached; a reached one does not', async () => {
+  const w = await targets.openCycles([cA, cB]);
+  expect(w[cA]).toBeUndefined();
+  expect(w[cB].map((x) => [x.ma_id, x.status])).toEqual([[ma1, 'missed']]);
+
+  // A second MKTG for B, not released yet: B's earlier missed cycle shows on it.
+  ma2 = await insertMa({ status: 'pending_approval', fund: 10000, tags: [{ customer_id: cB, name: 'B', category: 'doctor', target_amount: '100000.00', commitment_date: '2027-03-31' }] });
+  const onMa2 = await targets.openCycles([cB], { excludeMaId: ma2, beforeMaId: ma2 });
+  expect(onMa2[cB].map((x) => x.ma_id)).toEqual([ma1]);
+  // A third request for B now sees both open cycles.
+  expect((await targets.openCycles([cB]))[cB].map((x) => x.ma_id)).toEqual([ma1, ma2]);
+});
+
+test('alerts go once: reached to the requester, missed to the requester and approvers', async () => {
+  const told = [];
+  const tell = async (ma, ids, subject) => { told.push([ma.id, ids, subject]); };
+  await targets.runAlerts(tell, new Date('2026-12-07T04:00:00Z'));
+  const mine = told.filter((t) => t[0] === ma1);
+  expect(mine.map((t) => t[2]).sort()).toEqual([
+    `${'MKTG-'}${String((await db.prepare('SELECT ma_number FROM ma_requests WHERE id = ?').get(ma1)).ma_number).padStart(4, '0')}: B missed its commitment date`,
+    `${'MKTG-'}${String((await db.prepare('SELECT ma_number FROM ma_requests WHERE id = ?').get(ma1)).ma_number).padStart(4, '0')}: A reached its target`
+  ].sort());
+  expect(mine.every((t) => t[1].includes(rep))).toBe(true);
+  told.length = 0;
+  await targets.runAlerts(tell, new Date('2026-12-08T04:00:00Z'));
+  expect(told.filter((t) => t[0] === ma1)).toEqual([]);
+});

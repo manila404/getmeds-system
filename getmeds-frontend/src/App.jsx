@@ -43,6 +43,7 @@ import MarketingListPage from './pages/marketing/MarketingListPage';
 import MarketingFormPage from './pages/marketing/MarketingFormPage';
 import MarketingDetailPage from './pages/marketing/MarketingDetailPage';
 import MaApprovalPage from './pages/marketing/MaApprovalPage';
+import ClientTargetsPage from './pages/marketing/ClientTargetsPage';
 import MarketingApproversPage from './pages/admin/MarketingApproversPage';
 // Dec 4, 2026: the Error log — the real problem behind each ERR-XXXXXX reference users are shown.
 import ErrorLogPage from './pages/admin/ErrorLogPage';
@@ -373,6 +374,7 @@ function App() {
           {MARKETING_ON && (
             <>
               <Route path="/marketing" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><MarketingListPage /></ProtectedRoute>} />
+              <Route path="/marketing/client-targets" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin', 'finance', 'dispatch']}><ClientTargetsPage /></ProtectedRoute>} />
               <Route path="/marketing/new" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin']}><MarketingFormPage /></ProtectedRoute>} />
               {/* Dec 4, 2026: the requester edits a returned MA and resubmits it (the server checks it is theirs and returned). */}
               <Route path="/marketing/:id/edit" element={<ProtectedRoute allowedRoles={['medrep', 'team_lead', 'management', 'admin']}><MarketingFormPage /></ProtectedRoute>} />

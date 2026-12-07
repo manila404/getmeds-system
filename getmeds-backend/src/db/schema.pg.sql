@@ -1608,6 +1608,18 @@ ALTER TABLE ma_approval_steps ADD COLUMN IF NOT EXISTS round INTEGER NOT NULL DE
 -- JSON [{customer_id, name, category}], names kept as tagged. Only a record of who the expected
 -- return (fund × 10) is expected from; nothing else reads it.
 ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS target_customers TEXT;
+-- Dec 7, 2026: each tagged client also carries target_amount and commitment_date (in the JSON);
+-- services/maClientTargets.js tracks it against the client's Zoho invoices from the fund's release
+-- to that date. One notice per client and outcome ('reached' / 'missed'), so it is sent once.
+CREATE TABLE IF NOT EXISTS ma_target_alerts (
+  ma_id INTEGER NOT NULL REFERENCES ma_requests(id) ON DELETE CASCADE,
+  customer_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('reached', 'missed')),
+  sent_at TEXT NOT NULL,
+  PRIMARY KEY (ma_id, customer_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_zoho_invoices_customer_date ON zoho_invoices(customer_id, date);
+CREATE INDEX IF NOT EXISTS idx_zoho_credit_notes_customer_date ON zoho_credit_notes(customer_id, date);
 ALTER TABLE ma_approval_steps DROP CONSTRAINT IF EXISTS ma_approval_steps_status_check;
 ALTER TABLE ma_approval_steps ADD CONSTRAINT ma_approval_steps_status_check CHECK (status IN (
   'waiting', 'pending', 'approved', 'returned', 'rejected', 'skipped', 'cancelled'));

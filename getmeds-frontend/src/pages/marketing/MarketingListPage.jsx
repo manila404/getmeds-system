@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, PlusCircle, Layers, Hourglass, Undo2, Landmark, CalendarClock, CheckCircle2, X } from 'lucide-react';
+import { Loader2, PlusCircle, Layers, Hourglass, Undo2, Landmark, CalendarClock, CheckCircle2, X, Target } from 'lucide-react';
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { StatusPill, peso, fmtDate, errText, useMarketingWaitingCount, useMarketingLive } from './maShared';
@@ -101,11 +101,17 @@ const MarketingListPage = () => {
             advance and posts both journals to Zoho Books (Reference# MKTG-#### and LIQ-####).
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        {/* Dec 7, 2026: each tagged client against its own target and commitment date. */}
+        <Link to="/marketing/client-targets" className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-ink-primary hover:bg-slate-50">
+          <Target size={16} /> Client targets
+        </Link>
         {FILERS.includes(role) && (
           <Link to="/marketing/new" className="inline-flex items-center gap-1.5 rounded-lg bg-getmeds-blue px-3.5 py-2 text-sm font-semibold text-white">
             <PlusCircle size={16} /> New Marketing Activity
           </Link>
         )}
+        </div>
       </div>
 
       <div className="mt-5 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">

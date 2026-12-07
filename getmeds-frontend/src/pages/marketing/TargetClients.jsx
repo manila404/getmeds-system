@@ -1,20 +1,26 @@
 import React from 'react';
-import { X, Building2, Stethoscope, User, Truck, Tag } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { X, Building2, Stethoscope, User, Truck, Tag, AlertTriangle, Divide } from 'lucide-react';
+import client from '../../api/client';
 import CustomerAutocomplete from '../../components/orders/CustomerAutocomplete';
 import { peso } from './maShared';
 
 /**
- * Target clients of a Marketing Activity, as chips (Dec 5, 2026).
+ * Target clients of a Marketing Activity (Dec 5, 2026; Dec 7, 2026: each with its own commitment).
  *
- * The hospitals, doctors and other clients the expected return (fund × 10) is expected from,
- * tagged from Customers. Search picks an existing customer; when there is none, the search's own
- * "Create" opens the same New Customer form the order uses (duplicate check included), and the new
- * customer is tagged. Tags only: nothing is hidden or restricted by them.
+ * The hospitals, doctors and other clients the expected return (fund × 10) is to come from, tagged
+ * from Customers. For each one the requester commits to an amount and a commitment date; the
+ * amounts add up to the expected return. The Team Lead and Head approve them with the form.
  *
- *   <TargetClients value={list} onChange={setList} />          editable (form, "Edit tags")
- *   <TargetClients value={list} perClient="10000.00" />         read-only chips
+ * After the fund is released, each client's Zoho invoices (less credit notes) from the release to
+ * its commitment date count against its own target (backend services/maClientTargets.js).
  *
- * value: [{ customer_id, name, category }]
+ *   <TargetClients value={list} onChange={setList} expectedReturn="180000.00" startDate="2026-12-10" />  editable
+ *   <TargetProgress data={detail.client_targets} />                                                   tracking
+ *   <TargetWarnings warnings={...} tags={list} />                                                     earlier cycles not reached
+ *
+ * value: [{ customer_id, name, category, target_amount, commitment_date }]
  */
 const CATEGORY = {
   hospital: { label: 'Hospital', Icon: Building2, cls: 'bg-sky-50 text-sky-800 border-sky-200' },
@@ -24,6 +30,31 @@ const CATEGORY = {
   pwd: { label: 'PWD', Icon: User, cls: 'bg-amber-50 text-amber-800 border-amber-200' },
 };
 const OTHER = { label: 'Client', Icon: Tag, cls: 'bg-slate-50 text-slate-700 border-slate-200' };
+
+/** Where a client's cycle stands (backend maClientTargets statuses). */
+export const CYCLE_STATUS = {
+  reached: ['Reached', 'bg-emerald-50 text-emerald-800 border-emerald-200'],
+  in_progress: ['In progress', 'bg-sky-50 text-sky-800 border-sky-200'],
+  missed: ['Missed', 'bg-red-50 text-red-800 border-red-200'],
+  not_released: ['Fund not released yet', 'bg-slate-50 text-slate-600 border-slate-200'],
+  not_linked: ['Not linked to Zoho', 'bg-amber-50 text-amber-900 border-amber-200'],
+  no_commitment: ['No amount / date set', 'bg-amber-50 text-amber-900 border-amber-200'],
+  cancelled: ['Cancelled', 'bg-slate-50 text-slate-500 border-slate-200']
+};
+export const CyclePill = ({ status }) => {
+  const [label, cls] = CYCLE_STATUS[status] || [status, 'bg-slate-50 text-slate-600 border-slate-200'];
+  return <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${cls}`}>{label}</span>;
+};
+
+const fmtDate = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }) : '—');
+
+/** "1,234.5" → 123450 centavos, or null. */
+const toCents = (v) => {
+  const s = String(v ?? '').replace(/,/g, '').trim();
+  if (!/^\d+(\.\d+)?$/.test(s)) return null;
+  return Math.round(Number(s) * 100);
+};
+const centsStr = (c) => (c / 100).toFixed(2);
 
 export const TargetChip = ({ t, onRemove, share }) => {
   const c = CATEGORY[t.category] || OTHER;
@@ -42,41 +73,166 @@ export const TargetChip = ({ t, onRemove, share }) => {
   );
 };
 
-/** Each tagged client's share of the expected return, to the centavo (display only). */
+/** Each tagged client's even share of the expected return, to the centavo. */
 export const shareOf = (expectedReturn, n) => (n > 0 && expectedReturn != null ? (Math.round((Number(expectedReturn) / n) * 100) / 100).toFixed(2) : null);
 
-const TargetClients = ({ value = [], onChange, expectedReturn = null, disabled = false }) => {
+/**
+ * Earlier cycles of these clients that are not reached yet: a warning, never a block. The Team Lead
+ * and Head decide. `warnings`: { [customer_id]: [{ ma_id, number, requester, status, target_amount, achieved, commitment_date }] }.
+ */
+export const TargetWarnings = ({ warnings, tags = [], linkable = true }) => {
+  const list = tags.filter((t) => warnings && warnings[t.customer_id]?.length);
+  if (!list.length) return null;
+  return (
+    <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950" role="status">
+      <p className="flex items-center gap-1.5 font-semibold"><AlertTriangle className="w-4 h-4 shrink-0" />
+        {list.length === 1 ? 'This client has' : `${list.length} of these clients have`} not met an earlier ROI target yet
+      </p>
+      <ul className="mt-1.5 space-y-1">
+        {list.map((t) => (
+          <li key={t.customer_id}>
+            <span className="font-semibold">{t.name}:</span>{' '}
+            {warnings[t.customer_id].map((w, i) => (
+              <span key={w.ma_id}>
+                {i > 0 && '; '}
+                {linkable ? <Link to={`/marketing/${w.ma_id}`} className="underline underline-offset-2">{w.number}</Link> : w.number}
+                {w.requester ? ` (${w.requester})` : ''}{' '}
+                {w.status === 'not_released' ? `${peso(w.target_amount)} committed, not released yet`
+                  : w.status === 'missed' ? `${peso(w.achieved)} of ${peso(w.target_amount)}, missed ${fmtDate(w.commitment_date)}`
+                  : w.status === 'in_progress' ? `${peso(w.achieved)} of ${peso(w.target_amount)}, due ${fmtDate(w.commitment_date)}`
+                  : `${peso(w.target_amount)} by ${fmtDate(w.commitment_date)} (${(CYCLE_STATUS[w.status] || [w.status])[0].toLowerCase()})`}
+              </span>
+            ))}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1.5 text-amber-900/80">A warning only: it&apos;s up to the Team Lead and Head to approve.</p>
+    </div>
+  );
+};
+
+/** Warnings while tagging on the form (`exclude`: the MKTG being edited). */
+const useTargetCheck = (ids, exclude) => useQuery({
+  queryKey: ['marketing-target-check', ids.join(','), exclude || null],
+  queryFn: () => client.get('/api/marketing/client-targets/check', { params: { ids: ids.join(','), exclude: exclude || undefined } }).then((r) => r.data?.data || {}),
+  enabled: ids.length > 0,
+  staleTime: 30_000
+});
+
+const input = 'w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-getmeds-blue/30';
+
+const TargetClients = ({ value = [], onChange, expectedReturn = null, startDate = null, excludeId = null, disabled = false }) => {
   const editable = Boolean(onChange);
-  const share = shareOf(expectedReturn, value.length);
+  const expected = toCents(expectedReturn);
+  const sum = value.reduce((t, x) => t + (toCents(x.target_amount) || 0), 0);
+  const left = expected === null ? null : expected - sum;
+  const check = useTargetCheck(value.map((t) => t.customer_id), excludeId);
+
   const add = (customer) => {
     if (!customer || value.some((t) => t.customer_id === customer.id)) return;
-    onChange([...value, { customer_id: customer.id, name: customer.name, category: customer.category || null }]);
+    const rest = left !== null && left > 0 ? centsStr(left) : '';
+    onChange([...value, { customer_id: customer.id, name: customer.name, category: customer.category || null, target_amount: rest, commitment_date: '' }]);
   };
+  const edit = (id, k, v) => onChange(value.map((t) => (t.customer_id === id ? { ...t, [k]: v } : t)));
+  // Even split to the centavo; the last client takes the remainder so it adds up exactly.
+  const split = () => {
+    if (expected === null || !value.length) return;
+    const each = Math.floor(expected / value.length);
+    onChange(value.map((t, i) => ({ ...t, target_amount: centsStr(i === value.length - 1 ? expected - each * (value.length - 1) : each) })));
+  };
+
+  if (!editable) {
+    return value.length ? (
+      <div className="flex flex-wrap gap-1.5">{value.map((t) => <TargetChip key={t.customer_id} t={t} share={t.target_amount || null} />)}</div>
+    ) : <p className="text-sm text-ink-secondary">No target clients tagged.</p>;
+  }
+
   return (
     <div className="space-y-2">
-      {value.length > 0 ? (
-        <div className="flex flex-wrap gap-1.5">
+      {value.length > 0 && (
+        <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+          <div className="hidden sm:grid grid-cols-[1fr_150px_150px_28px] gap-2 px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-ink-secondary">
+            <span>Client</span><span>Target (₱)</span><span>Commitment date</span><span />
+          </div>
           {value.map((t) => (
-            <TargetChip key={t.customer_id} t={t} share={share}
-              onRemove={editable && !disabled ? () => onChange(value.filter((x) => x.customer_id !== t.customer_id)) : null} />
+            <div key={t.customer_id} className="grid grid-cols-1 sm:grid-cols-[1fr_150px_150px_28px] gap-2 items-center px-3 py-2">
+              <div className="min-w-0"><TargetChip t={t} /></div>
+              <input className={input} inputMode="decimal" disabled={disabled} aria-label={`Target for ${t.name}`} placeholder="Amount"
+                value={t.target_amount ?? ''} onChange={(e) => edit(t.customer_id, 'target_amount', e.target.value)} />
+              <input className={input} type="date" disabled={disabled} min={startDate || undefined} aria-label={`Commitment date for ${t.name}`}
+                value={t.commitment_date || ''} onChange={(e) => edit(t.customer_id, 'commitment_date', e.target.value)} />
+              <button type="button" disabled={disabled} onClick={() => onChange(value.filter((x) => x.customer_id !== t.customer_id))}
+                aria-label={`Remove ${t.name}`} className="justify-self-end rounded-md p-1 text-ink-secondary hover:bg-slate-100 hover:text-red-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+            <span className={left === 0 ? 'text-emerald-700 font-semibold' : 'text-amber-800 font-semibold'}>
+              {expected === null ? `Total ${peso(centsStr(sum))}`
+                : left === 0 ? `Adds up to the expected return of ${peso(expectedReturn)}`
+                  : left > 0 ? `${peso(centsStr(left))} of the ${peso(expectedReturn)} expected return still to assign`
+                    : `${peso(centsStr(-left))} over the ${peso(expectedReturn)} expected return`}
+            </span>
+            {expected !== null && (
+              <button type="button" disabled={disabled} onClick={split} className="inline-flex items-center gap-1 font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
+                <Divide className="w-3.5 h-3.5" /> Split evenly
+              </button>
+            )}
+          </div>
         </div>
-      ) : (
-        !editable && <p className="text-sm text-ink-secondary">No target clients tagged.</p>
       )}
-      {share && (
-        <p className="text-[11px] text-ink-secondary">
-          Expected return {peso(expectedReturn)} ÷ {value.length} tagged client{value.length === 1 ? '' : 's'} = {peso(share)} each
+      <TargetWarnings warnings={check.data} tags={value} />
+      <CustomerAutocomplete
+        selected={null}
+        onSelect={add}
+        disabled={disabled}
+        placeholder="Tag a hospital, doctor or other client… (not there? create them)"
+      />
+    </div>
+  );
+};
+
+/** Each tagged client against its own target (detail page). `data`: { rows, summary } from the server. */
+export const TargetProgress = ({ data }) => {
+  const rows = data?.rows || [];
+  const s = data?.summary;
+  if (!rows.length) return <p className="text-sm text-ink-secondary">No target clients tagged, so the return can&apos;t be tracked by client.</p>;
+  return (
+    <div className="space-y-2">
+      {s && (
+        <p className="text-xs text-ink-secondary">
+          {s.released_on ? <>Counting each client&apos;s Zoho invoices (less credit notes, VAT included) from the release on {fmtDate(s.released_on)} to its commitment date. </> : <>Tracking starts when Finance releases the fund. </>}
+          <span className="font-semibold text-ink-primary">{s.reached} of {s.clients} reached</span>
+          {s.missed > 0 && <span className="text-red-700 font-semibold"> · {s.missed} missed</span>}
+          {s.released_on && <> · {peso(s.counted_total)} of {peso(s.target_total)} counted (each client up to its own target)</>}
         </p>
       )}
-      {editable && (
-        <CustomerAutocomplete
-          selected={null}
-          onSelect={add}
-          disabled={disabled}
-          placeholder="Tag a hospital, doctor or other client… (not there? create them)"
-        />
-      )}
+      <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
+        {rows.map((r) => {
+          const pct = r.pct == null ? 0 : Math.min(100, r.pct);
+          return (
+            <div key={r.customer_id} className="px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <TargetChip t={r} />
+                <CyclePill status={r.status} />
+              </div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-secondary">
+                <span>Target <span className="font-semibold text-ink-primary tabular-nums">{r.target_amount ? peso(r.target_amount) : '—'}</span></span>
+                <span>by {fmtDate(r.commitment_date)}</span>
+                {r.achieved != null && <span>Sales <span className="font-semibold text-ink-primary tabular-nums">{peso(r.achieved)}</span> ({r.pct}%) · {r.invoices} invoice{r.invoices === 1 ? '' : 's'}{Number(r.credited) > 0 ? `, less ${peso(r.credited)} credit notes` : ''}</span>}
+                {r.status === 'in_progress' && <span>{r.days_left} day{r.days_left === 1 ? '' : 's'} left · {peso(r.remaining)} to go</span>}
+                {r.status === 'not_linked' && <span>This customer has no Zoho customer yet, so its invoices can&apos;t be found.</span>}
+              </div>
+              {r.achieved != null && (
+                <div className="mt-1.5 h-1.5 rounded-full bg-slate-100 overflow-hidden" aria-hidden="true">
+                  <div className={`h-full ${r.status === 'reached' ? 'bg-emerald-500' : r.status === 'missed' ? 'bg-red-400' : 'bg-getmeds-blue'}`} style={{ width: `${pct}%` }} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 };

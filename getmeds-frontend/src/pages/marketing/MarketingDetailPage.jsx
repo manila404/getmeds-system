@@ -11,7 +11,7 @@ import IconAction from '../../components/ui/IconAction';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
 import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL, useMarketingLive } from './maShared';
 import RomiPanel from './RomiPanel';
-import TargetClients from './TargetClients';
+import TargetClients, { TargetProgress, TargetWarnings } from './TargetClients';
 import FilePreview from './FilePreview';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
@@ -197,11 +197,12 @@ const MarketingDetailPage = () => {
     onError: (err) => toast.error(errText(err, 'That did not work.'), { duration: 9000 })
   });
   const withdraw = useMutation(act('withdraw', {}, () => toast.success('Withdrawn.')));
-  // Dec 5, 2026: tag target clients (chips), any time before the MKTG is closed.
+  // Dec 5, 2026: tag target clients (chips). Dec 7, 2026: each with its amount and commitment date;
+  // only until the first approval (then by returning the form), see backend canTagTargets.
   const [taggingOpen, setTaggingOpen] = useState(false);
   const [tags, setTags] = useState([]);
   const saveTags = useMutation({
-    mutationFn: (list) => client.put(`/api/marketing/${id}/targets`, { target_customers: list.map((t) => t.customer_id) }).then((r) => r.data?.data),
+    mutationFn: (list) => client.put(`/api/marketing/${id}/targets`, { target_customers: list.map((t) => ({ customer_id: t.customer_id, target_amount: t.target_amount, commitment_date: t.commitment_date })) }).then((r) => r.data?.data),
     onSuccess: () => { refresh(); setTaggingOpen(false); toast.success('Target clients saved.'); },
     onError: (err) => toast.error(errText(err, 'Could not save the target clients.'), { duration: 9000 })
   });
@@ -458,7 +459,8 @@ const MarketingDetailPage = () => {
                 <Row k="Tagged target clients">
                   {taggingOpen ? (
                     <div className="space-y-2">
-                      <TargetClients value={tags} onChange={setTags} expectedReturn={data.romi?.projected?.target?.expected_return} disabled={saveTags.isPending} />
+                      <TargetClients value={tags} onChange={setTags} expectedReturn={data.romi?.projected?.target?.expected_return}
+                        startDate={ma.start_date} excludeId={ma.id} disabled={saveTags.isPending} />
                       <div className="flex gap-2">
                         <button type="button" disabled={saveTags.isPending} onClick={() => saveTags.mutate(tags)}
                           className="px-3 py-1.5 rounded-md bg-getmeds-blue text-white text-xs font-semibold hover:bg-getmeds-blue-hover disabled:opacity-50">
@@ -469,8 +471,9 @@ const MarketingDetailPage = () => {
                       </div>
                     </div>
                   ) : (
-                    <div className="space-y-1.5">
-                      <TargetClients value={ma.target_customers || []} expectedReturn={data.romi?.projected?.target?.expected_return} />
+                    <div className="space-y-2">
+                      <TargetWarnings warnings={data.target_warnings} tags={ma.target_customers || []} />
+                      <TargetProgress data={data.client_targets} />
                       {can.tag_targets && (
                         <button type="button" onClick={() => { setTags(ma.target_customers || []); setTaggingOpen(true); }}
                           className="text-xs font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">

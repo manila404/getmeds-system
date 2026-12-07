@@ -7,6 +7,7 @@ import getmedsLogo from '../../assets/GETMEDS PHILIPPINES LOGO.png';
 import { peso, fmtDate, fmtDateTime, errText, STEP_STATUS, REQUEST_TYPE_LABEL } from './maShared';
 import RomiPanel from './RomiPanel';
 import DecisionControls from './DecisionControls';
+import { TargetChip, TargetWarnings } from './TargetClients';
 
 /**
  * Marketing Activity approval by email (Dec 3, 2026). No login: the one-time token in the link is the
@@ -68,6 +69,24 @@ const MaApprovalPage = () => {
                 <Row k="Purpose">{ma.purpose}</Row>
                 <Row k="Description">{ma.description}</Row>
                 <Row k="Target client">{ma.target_client}</Row>
+                {/* Dec 7, 2026: the clients the requester commits to, each with an amount and a date. */}
+                {(data.target_customers || []).length > 0 && (
+                  <Row k="Committed clients">
+                    <div className="space-y-2">
+                      <ul className="space-y-1">
+                        {data.target_customers.map((t) => (
+                          <li key={t.customer_id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <TargetChip t={t} />
+                            <span className="text-xs text-slate-600">
+                              {t.target_amount ? `${peso(t.target_amount)} by ${fmtDate(t.commitment_date)}` : 'no amount / date set'}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                      <TargetWarnings warnings={data.target_warnings} tags={data.target_customers} linkable={false} />
+                    </div>
+                  </Row>
+                )}
                 <Row k="Location">{ma.target_location}</Row>
                 <Row k="Attendees">{String(ma.target_attendees ?? '')}</Row>
                 <Row k="Dates">{`${fmtDate(ma.start_date)} to ${fmtDate(ma.end_date)}`}</Row>

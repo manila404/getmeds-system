@@ -43,6 +43,7 @@ const { isDryRunMode } = require('./zohoTestFlags');
 const notifications = require('./notificationService');
 const romi = require('./romi');
 const chain = require('./maApprovalChain');
+const targetsSvc = require('./maClientTargets');
 const sendMail = (m) => notifications.sendMail(m); // through the module, so tests can watch it
 
 const isEnabled = () => String(process.env.GETMEDS_MARKETING_ACTIVITIES || '').toLowerCase() === 'true';
@@ -364,6 +365,22 @@ async function assertCanView(user, ma) {
 
 const canActAsRequester = (user, ma) => ma.requester_id === user.id || role(user) === 'admin';
 
+/**
+ * Dec 7, 2026: who may change the tagged clients (amounts and commitment dates) on the MKTG page.
+ * The approvers approve them with the form, so only the requester (or Admin / Management), and only
+ * while nobody has approved it yet; after that they change by returning the form to the requester.
+ * Clients tagged before Dec 7 without an amount or date can be completed until the MKTG is closed.
+ */
+async function canTagTargets(user, ma) {
+  if (!(ma.requester_id === user.id || ['admin', 'management'].includes(role(user)))) return false;
+  if (['closed', 'rejected', 'withdrawn'].includes(ma.status)) return false;
+  const legacy = json(ma.target_customers, []).some((t) => !t.target_amount || !t.commitment_date);
+  if (legacy) return true;
+  if (ma.status !== 'pending_approval') return false;
+  const r = await db.prepare("SELECT COUNT(*) AS n FROM ma_approval_steps WHERE ma_id = ? AND round = ? AND status = 'approved'").get(ma.id, ma.round);
+  return Number(r.n) === 0;
+}
+
 async function detail(user, id) {
   const ma = await loadMa(id);
   await assertCanView(user, ma);
@@ -430,11 +447,14 @@ async function detail(user, id) {
       post_liquidation: FINANCE.includes(r) && ma.status === 'liquidation_submitted',
       return_liquidation: FINANCE.includes(r) && ma.status === 'liquidation_submitted',
       record_actuals: FINANCE.includes(r) && ['liquidation_submitted', 'closed', 'awaiting_receipt'].includes(ma.status),
-      // Dec 5, 2026: target clients are tags only: the requester (or Admin / Management) can change
-      // them at any point before the MKTG is closed, rejected or withdrawn.
-      tag_targets: (mine || ['admin', 'management'].includes(r)) && !['closed', 'rejected', 'withdrawn'].includes(ma.status)
+      // Dec 7, 2026: see canTagTargets.
+      tag_targets: await canTagTargets(user, ma)
     },
-    romi: await romiFor(ma, liq, level)
+    romi: await romiFor(ma, liq, level),
+    // Dec 7, 2026: each tagged client against its own target and commitment date, and the earlier
+    // cycles of these clients still not reached (a warning for the approvers, never a block).
+    client_targets: await targetsSvc.progress(ma),
+    target_warnings: await targetsSvc.openCycles(json(ma.target_customers, []).map((t) => t.customer_id), { excludeMaId: ma.id, beforeMaId: ma.id })
   };
 }
 
@@ -1108,22 +1128,17 @@ function parseRows(v, max, mapRow, what) {
 }
 
 /**
- * Dec 5, 2026: the tagged target clients: customer ids (or {customer_id}) from Customers. Each must
- * exist; its name and category are kept as tagged. Up to 50, no repeats.
+ * Dec 5, 2026: the tagged target clients from Customers. Dec 7, 2026: each with the amount and the
+ * commitment date the requester commits it to, adding up to the expected return
+ * (services/maClientTargets.js).
  */
-const MAX_TARGETS = 50;
-async function parseTargets(v) {
-  if (v === undefined || v === null || v === '') return [];
-  if (!Array.isArray(v)) fail(400, 'VALIDATION_ERROR', 'Target clients must be a list.');
-  const ids = [...new Set(v.map((x) => Number(x && typeof x === 'object' ? x.customer_id ?? x.id : x)))];
-  if (ids.some((n) => !Number.isInteger(n) || n <= 0)) fail(400, 'VALIDATION_ERROR', 'Choose target clients from Customers.');
-  if (ids.length > MAX_TARGETS) fail(400, 'VALIDATION_ERROR', `Tag up to ${MAX_TARGETS} target clients.`);
-  if (!ids.length) return [];
-  const rows = await db.prepare('SELECT id, name, category FROM customers WHERE id = ANY(?)').all([ids]);
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  const missing = ids.filter((n) => !byId.has(n));
-  if (missing.length) fail(400, 'VALIDATION_ERROR', 'A tagged client is not in Customers any more. Remove it and tag again.');
-  return ids.map((n) => ({ customer_id: n, name: byId.get(n).name, category: byId.get(n).category || null }));
+async function parseTargets(v, ctx) {
+  try {
+    return await targetsSvc.parse(v, ctx);
+  } catch (err) {
+    if (err instanceof targetsSvc.TargetError) fail(err.status, err.code, err.message);
+    throw err;
+  }
 }
 
 async function validateForm(body) {
@@ -1228,7 +1243,7 @@ async function validateForm(body) {
   out.particulars = particulars;
   out.roi_items = roi;
   out.total_requested = total;
-  out.target_customers = await parseTargets(b.target_customers);
+  out.target_customers = await parseTargets(b.target_customers, { fund: total, start_date: out.start_date, end_date: out.end_date });
   return out;
 }
 
@@ -1461,7 +1476,11 @@ async function approvalView(token) {
     },
     trail,
     // Dec 4, 2026: the approver decides on the ROMI, without seeing product costs.
-    romi: (await romiFor(ma, null, 'approver')).projected
+    romi: (await romiFor(ma, null, 'approver')).projected,
+    // Dec 7, 2026: the clients the requester commits to (amount and date each), and their earlier
+    // cycles still not reached: a warning for the approver, the decision stays theirs.
+    target_customers: m.target_customers,
+    target_warnings: await targetsSvc.openCycles(m.target_customers.map((x) => x.customer_id), { excludeMaId: ma.id, beforeMaId: ma.id })
   };
 }
 
@@ -1974,19 +1993,64 @@ async function runReminders(now = new Date()) {
       `${mktgNo(ma.ma_number)} (${ma.title}) was paid to ${ma.bank_account_name || 'the sponsored party'}. Upload their receipt on ${mktgNo(ma.ma_number)} when you have it; it closes then.`);
     sent += 1;
   }
-  return { checked: rows.length + waiting.length, sent };
+  // Dec 7, 2026: target clients whose commitment date passed unreached, or that reached their target.
+  let targetAlerts = 0;
+  try {
+    targetAlerts = (await targetsSvc.runAlerts(tellUsers, now)).sent;
+  } catch (err) {
+    console.error(`[MA] Target client alerts failed: ${err.message}`);
+  }
+  return { checked: rows.length + waiting.length, sent: sent + targetAlerts };
 }
 
+/** Email + in-app notice to these accounts about `ma`. Never throws. */
+async function tellUsers(ma, userIds, subject, text) {
+  try {
+    const ids = [...new Set((userIds || []).filter(Boolean))];
+    if (!ids.length) return;
+    await inApp(ids, text, ma.id, 'MA_TARGET');
+    const rows = await db.prepare('SELECT email FROM users WHERE id = ANY(?) AND is_active = 1').all([ids]);
+    for (const r of rows) {
+      if (!r.email) continue;
+      await sendMail({
+        to: r.email, subject, text: `${text}\n\nOpen it: ${appBase()}/marketing/${ma.id}`,
+        html: emailHtml(subject, [escapeHtml(text)], { href: `${appBase()}/marketing/${ma.id}`, label: `Open ${mktgNo(ma.ma_number)}` })
+      });
+    }
+  } catch (err) {
+    console.error(`[MA] Could not send a target notice for ${mktgNo(ma.ma_number)}: ${err.message}`);
+  }
+}
+
+/**
+ * Dec 7, 2026: earlier cycles of these clients still not reached, for the form while tagging
+ * (`exclude`: the MKTG being edited). A warning only.
+ */
+async function targetCheck(user, customerIds, exclude) {
+  const ex = Number(exclude) || null;
+  return targetsSvc.openCycles(customerIds, { excludeMaId: ex, beforeMaId: ex });
+}
+
+/** Dec 7, 2026: every tagged client's cycle on the MKTGs this person can see (the tracker page). */
+async function clientTargets(user) {
+  const visible = await list(user, { scope: 'all' });
+  if (!visible.length) return { rows: [] };
+  const mas = await db.prepare(
+    `SELECT m.*, u.name AS requester_name FROM ma_requests m JOIN users u ON u.id = m.requester_id
+      WHERE m.id = ANY(?) AND m.target_customers IS NOT NULL ORDER BY m.id DESC`
+  ).all([visible.map((m) => m.id)]);
+  return { rows: await targetsSvc.tracker(mas) };
+}
 
 /** Dec 5, 2026: change the tagged target clients of an MKTG (see can.tag_targets). */
 async function setTargets(user, id, body) {
   const ma = await loadMa(id);
-  const allowed = (ma.requester_id === user.id || ['admin', 'management'].includes(role(user)))
-    && !['closed', 'rejected', 'withdrawn'].includes(ma.status);
-  if (!allowed) fail(403, 'FORBIDDEN', 'Only the requester, Admin or Management can tag target clients, before the MKTG is closed.');
-  const targets = await parseTargets((body || {}).target_customers);
+  if (!(await canTagTargets(user, ma))) {
+    fail(403, 'FORBIDDEN', 'The target clients are approved with the form. To change them, the approver returns it to the requester.');
+  }
+  const targets = await parseTargets((body || {}).target_customers, { fund: ma.total_requested, start_date: ma.start_date, end_date: ma.end_date });
   const before = json(ma.target_customers, []);
-  const names = (list) => list.map((t) => t.name).join(', ') || 'none';
+  const names = (list) => list.map((t) => (t.target_amount ? `${t.name} ${peso(t.target_amount)} by ${t.commitment_date}` : t.name)).join(', ') || 'none';
   await db.transaction(async () => {
     await db.prepare('UPDATE ma_requests SET target_customers = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(targets), nowIso(), ma.id);
     await logEvent(ma.id, 'targets_tagged', { actor: actorOf(user), label: roleLabel(user), note: `Target clients: ${names(targets)} (was: ${names(before)})` });
@@ -2109,6 +2173,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute, setTargets, setTeamDepartment,
+  runReminders, rerouteOpen, scheduleReroute, setTargets, setTeamDepartment, targetCheck, clientTargets,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

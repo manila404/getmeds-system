@@ -961,24 +961,33 @@ describe('Marketing Activities', () => {
     const c1 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Tag Test Hospital', 'credit', 'hospital')").run()).lastInsertRowid;
     const c2 = (await db.prepare("INSERT INTO customers (name, type, category) VALUES ('Dr. Tag Test', 'credit', 'doctor')").run()).lastInsertRowid;
     try {
-      const res = await file({ ...FORM, target_customers: [c1, c2, c1] });
+      // Dec 7, 2026: each client with its amount and commitment date; they add up to fund × 10 (₱180,000).
+      const tag = (customer_id, target_amount, commitment_date = '2027-03-31') => ({ customer_id, target_amount, commitment_date });
+      expect((await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c1, '80000')] })).status).toBe(400);
+      expect((await file({ ...FORM, target_customers: [c1, c2] })).status).toBe(400);
+      const short = await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c2, '50000')] });
+      expect(short.status).toBe(400);
+      expect(short.body.error.message).toMatch(/add up to ₱150,000\.00; the expected return is ₱180,000\.00/);
+      expect((await file({ ...FORM, target_customers: [tag(c1, '100000', '2026-12-01'), tag(c2, '80000')] })).status).toBe(400);
+      const res = await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c2, '80000', '2027-02-28')] });
       expect(res.status).toBe(200);
       const ma = res.body.data.ma;
       expect(ma.target_customers).toEqual([
-        { customer_id: c1, name: 'Tag Test Hospital', category: 'hospital' },
-        { customer_id: c2, name: 'Dr. Tag Test', category: 'doctor' }
+        { customer_id: c1, name: 'Tag Test Hospital', category: 'hospital', target_amount: '100000.00', commitment_date: '2027-03-31' },
+        { customer_id: c2, name: 'Dr. Tag Test', category: 'doctor', target_amount: '80000.00', commitment_date: '2027-02-28' }
       ]);
       expect(res.body.data.can.tag_targets).toBe(true);
+      expect(res.body.data.client_targets.rows.map((r) => r.status)).toEqual(['not_released', 'not_released']);
 
-      expect((await file({ ...FORM, target_customers: [999999999] })).status).toBe(400);
+      expect((await file({ ...FORM, target_customers: [tag(999999999, '180000')] })).status).toBe(400);
 
       const put = (body, who = medrep) => request(app).put(`/api/marketing/${ma.id}/targets`).set(auth(who)).send(body);
-      const only = await put({ target_customers: [c2] });
+      const only = await put({ target_customers: [tag(c2, '180000')] });
       expect(only.status).toBe(200);
       expect(only.body.data.ma.target_customers.map((t) => t.customer_id)).toEqual([c2]);
-      expect((await put({ target_customers: [c1] }, medrep2)).status).toBe(403);
+      expect((await put({ target_customers: [tag(c1, '180000')] }, medrep2)).status).toBe(403);
       const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'targets_tagged'").get(ma.id);
-      expect(ev.note).toMatch(/Dr\. Tag Test .*was: Tag Test Hospital, Dr\. Tag Test/);
+      expect(ev.note).toMatch(/Dr\. Tag Test ₱180,000\.00 by 2027-03-31 .*was: Tag Test Hospital ₱100,000\.00 by 2027-03-31, Dr\. Tag Test/);
     } finally {
       await db.prepare('DELETE FROM customers WHERE id IN (?, ?)').run(c1, c2);
     }

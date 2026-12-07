@@ -239,7 +239,8 @@ const MarketingFormPage = () => {
         ...(opts?.locked_department ? { department: opts.locked_department.department } : {}),
         personnel_in_charge: undefined, // the server fills in the requester
         personnel_included: included,
-        target_customers: targets.map((t) => t.customer_id),
+        // Dec 7, 2026: each client with the amount and commitment date the requester commits it to.
+        target_customers: targets.map((t) => ({ customer_id: t.customer_id, target_amount: t.target_amount, commitment_date: t.commitment_date })),
         activity_types: activityTypes,
         particulars: [], // Dec 4, 2026: one amount only (the item list was removed)
         roi_items: roiPayload(roi),
@@ -355,8 +356,8 @@ const MarketingFormPage = () => {
           </Field>
           <Field title="Target client / client group" required><input required className={input} value={f.target_client} onChange={set('target_client')} maxLength={300} /></Field>
           <Field title="Tag target clients" className="sm:col-span-2"
-            hint="The hospitals, doctors and other clients the expected return (fund × 10) is expected from. Pick from Customers; if one is not there yet, create them from the search.">
-            <TargetClients value={targets} onChange={setTargets} expectedReturn={target.expected_return} />
+            hint="The hospitals, doctors and other clients the expected return (fund × 10) is to come from. For each one, enter the amount you commit them to and the commitment date; the amounts add up to the expected return. Their Zoho invoices from the fund's release to that date count toward it. Your Team Lead and Head approve these with the form.">
+            <TargetClients value={targets} onChange={setTargets} expectedReturn={target.expected_return} startDate={f.start_date || null} excludeId={editing ? editId : null} />
           </Field>
           <Field title="Target location" required><input required className={input} value={f.target_location} onChange={set('target_location')} maxLength={300} /></Field>
           <Field title="Target number of attendees" required><input required type="number" min="0" step="1" className={input} value={f.target_attendees} onChange={set('target_attendees')} /></Field>
