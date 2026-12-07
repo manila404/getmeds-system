@@ -90,7 +90,7 @@ describe('Team Lead -> MedRep', () => {
   test('blocked until their people have somewhere to go; preview saves nothing', async () => {
     const res = await call('post', lead, '/preview', { role: 'medrep' });
     expect(res.status).toBe(200);
-    expect(res.body.data.errors.join(' ')).toMatch(/Choose the Team Lead they move to/);
+    expect(res.body.data.errors.join(' ')).toMatch(/still report to .*Choose where each goes/);
     expect((await call('post', lead, '/apply', { role: 'medrep' })).status).toBe(400);
     expect((await db.prepare('SELECT role FROM users WHERE id = ?').get(lead)).role).toBe('team_lead');
   });
@@ -147,5 +147,41 @@ describe('MedRep -> Team Lead', () => {
     const me = await db.prepare('SELECT role, sales_title FROM users WHERE id = ?').get(successor);
     expect(me).toEqual({ role: 'team_lead', sales_title: 'Team Leader' });
     expect(await db.prepare('SELECT 1 AS x FROM sales_managers WHERE user_id = ? AND channel_id = ?').get(successor, chB)).toBeTruthy();
+  });
+});
+
+describe('Dec 7, 2026: each person and each Zoho name on its own', () => {
+  test('people go to different Team Leads or stay; names go to different people; a name is added and made main', async () => {
+    const lead = await mkUser('LeadTwo', 'team_lead', boss, 'Leader');
+    const rep1 = await mkUser('RepA', 'medrep', lead);
+    const rep2 = await mkUser('RepB', 'medrep', lead);
+    const other = await mkUser('OtherLead', 'team_lead', boss);
+    const r3 = await mkUser('RepThree', 'medrep', lead);
+    const NAME_C = `AAA | C ${stamp}`, RA = `AAA | RA ${stamp}`, RB = `AAA | RB ${stamp}`;
+    await mkTerritory(chA, RA); await mkTerritory(chA, RB);
+    await db.prepare('INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, ?, 1), (?, ?, 1)').run(rep1, RA, rep2, RB);
+    await mkTerritory(chA, NAME_C);
+    await db.prepare('INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, ?, 1)').run(r3, NAME_C);
+    // The lead holds two names for the test: one goes to rep1, one to the successor.
+    const L1 = `AAA | L1 ${stamp}`, L2 = `AAA | L2 ${stamp}`;
+    await mkTerritory(chA, L1); await mkTerritory(chA, L2);
+    await db.prepare('INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, ?, 1), (?, ?, 0)').run(lead, L1, lead, L2);
+    const body = {
+      role: 'team_lead',
+      people: { [rep1]: other, [rep2]: 'stay', [r3]: boss },
+      names: { [L1]: { hand: rep1 }, [L2]: { hand: successor } },
+      add_names: [NAME_B], primary_salesperson: NAME_B,
+    };
+    const pv = await call('post', lead, '/preview', body);
+    expect(pv.body.data.errors).toEqual([]);
+    const ap = await call('post', lead, '/apply', body);
+    expect(ap.status).toBe(200);
+    const tl = async (id) => (await db.prepare('SELECT team_lead_id FROM users WHERE id = ?').get(id)).team_lead_id;
+    expect(await tl(rep1)).toBe(other);
+    expect(await tl(rep2)).toBe(lead);
+    expect(await tl(r3)).toBe(boss);
+    expect((await namesOf(lead))).toEqual([{ salesperson: NAME_B, is_primary: 1 }]);
+    expect((await namesOf(rep1)).map((n) => n.salesperson)).toContain(L1);
+    expect((await namesOf(successor)).map((n) => n.salesperson)).toContain(L2);
   });
 });

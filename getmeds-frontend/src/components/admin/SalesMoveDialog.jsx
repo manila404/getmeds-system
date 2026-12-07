@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { X, ArrowRight, Loader2 } from 'lucide-react';
+import { X, ArrowRight, Loader2, Star, Plus, Search } from 'lucide-react';
 import toast from 'react-hot-toast';
 import client from '../../api/client';
 
@@ -10,6 +10,10 @@ import client from '../../api/client';
  * name), who they report to, where their people / old Zoho names / orders still to act
  * on go, then PREVIEWS every switch. Nothing is saved until Apply, and Apply sends exactly
  * what was previewed. See the backend's services/salesMoveService.js.
+ *
+ * Dec 7, 2026: chips. Each person under them is a chip that stays or goes to its own Team Lead
+ * ("Move all to…" for everyone at once); each Zoho name is a chip (★ main, Keep / Hand over to
+ * someone / Leave vacant / Remove), and "Add Zoho name" searches every territory and Zoho's list.
  */
 
 const btn = 'inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed';
@@ -43,12 +47,13 @@ const SalesMoveDialog = ({ userId, onClose, onDone }) => {
         setInfo(d);
         setForm({
           role: d.person.role,
-          channel_id: '',
-          primary_salesperson: '',
+          primary_salesperson: (d.names.find((n) => n.primary) || d.names[0] || {}).name || '',
           names: Object.fromEntries(d.names.map((n) => [n.name, 'keep'])),
-          hand_to: '',
+          hand: {},          // name -> user id, for names handed over
+          add: [],           // names they take on
+          hand_to: '',       // orders still to act on
           team_lead_id: d.person.team_lead ? String(d.person.team_lead.id) : '',
-          people_to: '',
+          people: Object.fromEntries(d.people.map((x) => [x.id, 'stay'])),
           lead_channel_id: '',
           orders: 'keep',
         });
@@ -59,14 +64,21 @@ const SalesMoveDialog = ({ userId, onClose, onDone }) => {
   // Any change makes the preview stale: Apply only ever sends what was previewed.
   const set = (patch) => { setForm((f) => ({ ...f, ...patch })); setPreview(null); setError(null); };
 
-  const channel = useMemo(() => info?.choices.channels.find((c) => String(c.id) === form?.channel_id) || null, [info, form]);
+  // Every name that can be added: territories by channel, then Zoho Salespersons not on the structure.
+  const addable = useMemo(() => {
+    if (!info) return [];
+    const list = info.choices.channels.flatMap((c) => c.territories.map((t) => ({ name: t.name, where: c.name, held: t.held_by, vacant: t.vacant })));
+    for (const z of info.choices.zoho_other || []) list.push({ name: z, where: 'Zoho, not on the structure', held: [], vacant: false });
+    return list;
+  }, [info]);
   const body = () => ({
     role: form.role,
     primary_salesperson: form.primary_salesperson || null,
-    names: form.names,
+    names: Object.fromEntries(Object.entries(form.names).map(([n, v]) => [n, v === 'hand' ? { hand: Number(form.hand[n]) || null } : v])),
+    add_names: form.add,
     hand_to: form.hand_to ? Number(form.hand_to) : null,
     team_lead_id: form.team_lead_id ? Number(form.team_lead_id) : null,
-    ...(form.people_to ? { people_to: Number(form.people_to) } : {}),
+    people: Object.fromEntries(Object.entries(form.people).map(([id, v]) => [id, v === 'stay' ? 'stay' : Number(v)])),
     ...(form.role === 'team_lead' && form.lead_channel_id ? { lead_channel_id: Number(form.lead_channel_id) } : {}),
     orders: form.orders,
   });
@@ -89,15 +101,33 @@ const SalesMoveDialog = ({ userId, onClose, onDone }) => {
     onDone();
   };
 
-  // A new department: their old names in another channel default to "leave vacant".
-  const pickTerritory = (name) => {
-    const names = { ...form.names };
-    if (name && channel) for (const n of info.names) if (n.channel_id !== channel.id) names[n.name] = 'vacant';
-    set({ primary_salesperson: name, names });
+  const [addQuery, setAddQuery] = useState('');
+  const held = (n) => form.names[n] === 'keep';
+  const finalNames = form ? [...Object.keys(form.names).filter(held), ...form.add] : [];
+  const addName = (name) => {
+    if (form.add.includes(name) || Object.keys(form.names).includes(name)) {
+      if (form.names[name] && form.names[name] !== 'keep') set({ names: { ...form.names, [name]: 'keep' } });
+    } else set({ add: [...form.add, name], ...(finalNames.length ? {} : { primary_salesperson: name }) });
+    setAddQuery('');
   };
+  const setNameAction = (name, v) => {
+    const names = { ...form.names, [name]: v };
+    const patch = { names };
+    if (v !== 'keep' && form.primary_salesperson === name) patch.primary_salesperson = [...Object.keys(names).filter((n) => names[n] === 'keep'), ...form.add][0] || '';
+    set(patch);
+  };
+  const removeAdded = (name) => {
+    const add = form.add.filter((x) => x !== name);
+    set({ add, ...(form.primary_salesperson === name ? { primary_salesperson: [...Object.keys(form.names).filter(held), ...add][0] || '' } : {}) });
+  };
+  const matchesAdd = addQuery.trim()
+    ? addable.filter((t) => !finalNames.includes(t.name) && `${t.name} ${t.where} ${t.held.join(' ')}`.toLowerCase().includes(addQuery.trim().toLowerCase())).slice(0, 30)
+    : [];
 
   const p = info?.person;
-  const needsHand = form && (Object.values(form.names).includes('hand') || form.orders === 'hand');
+  const needsHand = form && form.orders === 'hand';
+  const leadName = (id) => (info?.choices.team_leads.find((t) => String(t.id) === String(id)) || {}).name;
+  const chip = 'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px]';
 
   return (
     <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto p-4 sm:py-10" role="dialog" aria-modal="true" aria-labelledby="sales-move-title">
@@ -148,24 +178,6 @@ const SalesMoveDialog = ({ userId, onClose, onDone }) => {
                   {info.choices.team_leads.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                 </select>
               </div>
-              <div>
-                <Label>Department</Label>
-                <select className={inputCls} value={form.channel_id} onChange={(e) => set({ channel_id: e.target.value, primary_salesperson: '' })} disabled={busy}>
-                  <option value="">Keep as it is</option>
-                  {info.choices.channels.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                </select>
-              </div>
-              <div>
-                <Label>Main Zoho name (territory)</Label>
-                <select className={inputCls} value={form.primary_salesperson} onChange={(e) => pickTerritory(e.target.value)} disabled={busy || !channel}>
-                  <option value="">{channel ? 'Pick a territory…' : 'Pick a department first'}</option>
-                  {(channel?.territories || []).map((t) => (
-                    <option key={t.name} value={t.name}>
-                      {t.name}{t.held_by.length ? ` — held by ${t.held_by.join(', ')}` : t.vacant ? ' — vacant' : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
               {form.role === 'team_lead' && (
                 <div>
                   <Label>Team Lead row in</Label>
@@ -175,35 +187,109 @@ const SalesMoveDialog = ({ userId, onClose, onDone }) => {
                   </select>
                 </div>
               )}
-              {info.people.length > 0 && (
-                <div>
-                  <Label>Their {info.people.length} people go to</Label>
-                  <select className={inputCls} value={form.people_to} onChange={(e) => set({ people_to: e.target.value })} disabled={busy}>
-                    <option value="">{form.role === 'team_lead' ? 'Stay with them' : 'Choose a Team Lead…'}</option>
+            </div>
+
+            {info.people.length > 0 && (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label>The {info.people.length} {info.people.length === 1 ? 'person' : 'people'} under them</Label>
+                  <select className="rounded-md border border-slate-300 px-2 py-1 text-xs mb-1" value="" disabled={busy}
+                    onChange={(e) => { const v = e.target.value; if (v) set({ people: Object.fromEntries(info.people.map((x) => [x.id, v])) }); }}>
+                    <option value="">Move all to…</option>
+                    <option value="stay">All stay with {p.name.split(' ')[0]}</option>
                     {info.choices.team_leads.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
                   </select>
                 </div>
-              )}
-            </div>
-
-            {info.names.filter((n) => n.name !== form.primary_salesperson).length > 0 && (
-              <div>
-                <Label>Their current Zoho names</Label>
-                <div className="space-y-1.5">
-                  {info.names.filter((n) => n.name !== form.primary_salesperson).map((n) => (
-                    <div key={n.name} className="flex items-center gap-2 text-[13px]">
-                      <span className="flex-1 font-mono text-[12px]">{n.name}{n.channel ? <span className="text-ink-secondary"> · {n.channel}</span> : null}</span>
-                      <select className="rounded-md border border-slate-300 px-2 py-1 text-sm" value={form.names[n.name]} disabled={busy}
-                        onChange={(e) => set({ names: { ...form.names, [n.name]: e.target.value } })}>
-                        <option value="keep">Keep</option>
-                        <option value="hand">Hand over</option>
-                        <option value="vacant">Leave vacant</option>
-                      </select>
-                    </div>
-                  ))}
+                <div className="flex flex-wrap gap-1.5">
+                  {info.people.map((x) => {
+                    const v = form.people[x.id] || 'stay';
+                    const moving = v !== 'stay';
+                    return (
+                      <span key={x.id} className={`${chip} ${moving ? 'border-sky-300 bg-sky-50 text-sky-900' : 'border-slate-200 bg-white text-ink-primary'}`}>
+                        <span className="font-medium">{x.name}</span>
+                        <select aria-label={`Where ${x.name} goes`} className="rounded border-0 bg-transparent py-0 pl-0 pr-5 text-[11.5px] font-semibold text-ink-secondary focus:ring-0" value={v} disabled={busy}
+                          onChange={(e) => set({ people: { ...form.people, [x.id]: e.target.value } })}>
+                          <option value="stay">stays</option>
+                          {info.choices.team_leads.filter((t) => t.id !== x.id).map((t) => <option key={t.id} value={t.id}>→ {t.name}</option>)}
+                        </select>
+                      </span>
+                    );
+                  })}
                 </div>
+                {Object.values(form.people).some((v) => v !== 'stay') && (
+                  <p className="text-[11px] text-ink-secondary mt-1">Moving: {info.people.filter((x) => form.people[x.id] !== 'stay').map((x) => `${x.name} → ${leadName(form.people[x.id])}`).join(' · ')}</p>
+                )}
               </div>
             )}
+
+            <div>
+              <Label>Zoho names (★ = main; it sets their division)</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {info.names.map((n) => {
+                  const v = form.names[n.name];
+                  const main = form.primary_salesperson === n.name && v === 'keep';
+                  const tone = v === 'keep' ? 'border-slate-200 bg-white' : v === 'hand' ? 'border-sky-300 bg-sky-50' : 'border-red-200 bg-red-50 line-through decoration-red-300';
+                  return (
+                    <span key={n.name} className={`${chip} ${tone}`}>
+                      <button type="button" disabled={busy || v !== 'keep'} onClick={() => set({ primary_salesperson: n.name })} aria-label={`Make ${n.name} the main name`}
+                        className={main ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400 disabled:opacity-30'}>
+                        <Star className="w-3.5 h-3.5" fill={main ? 'currentColor' : 'none'} />
+                      </button>
+                      <span className="font-mono text-[12px]">{n.name}</span>
+                      {n.channel && <span className="text-[10.5px] text-ink-secondary no-underline">{n.channel}</span>}
+                      <select aria-label={`What happens to ${n.name}`} className="rounded border-0 bg-transparent py-0 pl-0 pr-5 text-[11.5px] font-semibold text-ink-secondary focus:ring-0" value={v} disabled={busy}
+                        onChange={(e) => setNameAction(n.name, e.target.value)}>
+                        <option value="keep">keep</option>
+                        <option value="hand">hand over…</option>
+                        <option value="vacant">leave vacant</option>
+                        <option value="drop">remove</option>
+                      </select>
+                      {v === 'hand' && (
+                        <select aria-label={`Who receives ${n.name}`} className="rounded border border-sky-300 bg-white py-0 pl-1 pr-5 text-[11.5px]" value={form.hand[n.name] || ''} disabled={busy}
+                          onChange={(e) => set({ hand: { ...form.hand, [n.name]: e.target.value } })}>
+                          <option value="">to whom?</option>
+                          {info.choices.sales_people.map((sp) => <option key={sp.id} value={sp.id}>{sp.name}</option>)}
+                        </select>
+                      )}
+                    </span>
+                  );
+                })}
+                {form.add.map((name) => {
+                  const main = form.primary_salesperson === name;
+                  const t = addable.find((x) => x.name === name);
+                  return (
+                    <span key={name} className={`${chip} border-emerald-300 bg-emerald-50`}>
+                      <button type="button" disabled={busy} onClick={() => set({ primary_salesperson: name })} aria-label={`Make ${name} the main name`}
+                        className={main ? 'text-amber-500' : 'text-slate-300 hover:text-amber-400'}>
+                        <Star className="w-3.5 h-3.5" fill={main ? 'currentColor' : 'none'} />
+                      </button>
+                      <span className="font-mono text-[12px]">{name}</span>
+                      <span className="text-[10.5px] font-semibold text-emerald-700">new{t ? ` · ${t.where}` : ''}</span>
+                      <button type="button" disabled={busy} onClick={() => removeAdded(name)} aria-label={`Do not add ${name}`} className="text-slate-400 hover:text-red-600"><X className="w-3.5 h-3.5" /></button>
+                    </span>
+                  );
+                })}
+                {!info.names.length && !form.add.length && <span className="text-xs text-ink-secondary">None yet.</span>}
+              </div>
+              <div className="relative mt-2">
+                <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                <input value={addQuery} onChange={(e) => setAddQuery(e.target.value)} disabled={busy}
+                  placeholder="Add Zoho name… (search a territory, area or who holds it)" className={`${inputCls} pl-8`} />
+                {matchesAdd.length > 0 && (
+                  <ul className="absolute z-10 mt-1 max-h-60 w-full overflow-y-auto rounded-md border border-slate-200 bg-white shadow-lg">
+                    {matchesAdd.map((t) => (
+                      <li key={t.name}>
+                        <button type="button" onClick={() => addName(t.name)} className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[13px] hover:bg-surface">
+                          <Plus className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="font-mono text-[12px]">{t.name}</span>
+                          <span className="text-[11px] text-ink-secondary">· {t.where}{t.held.length ? ` · held by ${t.held.join(', ')}` : t.vacant ? ' · vacant' : ''}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
 
             {info.orders_to_act_on.length > 0 && (
               <div>

@@ -376,7 +376,7 @@ const Row = ({ r, onOpen, actions, onFixTl }) => {
         </div>
       </td>
       <td className="py-2 pr-3 whitespace-nowrap">
-        {!r.missing && <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${k.chip}`}>{r.leader ? 'Leader' : k.label}{r.shared ? ' · shared' : ''}</span>}
+        {!r.missing && <span className={`inline-block px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${k.chip}`}>{r.leader ? (r.title || k.label) : k.label}{r.shared ? ' · shared' : ''}</span>}
       </td>
       <td className="py-2 pr-3 text-[12.5px] text-ink-secondary">{r.handles}</td>
       <td className="py-2 pr-3 text-[12px] font-mono text-ink-secondary">
@@ -856,9 +856,9 @@ const AccountsByTeam = ({ users, onOpen, onShowList, onUsersChanged, query = '' 
         let end = at + 1;
         while (end < sec.rows.length && sec.rows[end].level > lead.level) end += 1;
         sec.rows.splice(end, 0, {
-          key: `c${sec.c.id}-leader-${u.id}`, level: lead.level + 1, kind: 'lead', leader: true,
+          key: `c${sec.c.id}-leader-${u.id}`, level: lead.level + 1, kind: 'lead', leader: true, title: u.sales_title || null,
           name: displayName(u), user: { id: u.id, name: u.name, role: u.role },
-          handles: `Leader under ${lead.user.name} · ${n} team member${n === 1 ? '' : 's'}`,
+          handles: `${u.sales_title || 'Team lead'} under ${lead.user.name} · ${n} team member${n === 1 ? '' : 's'}`,
           zoho: u.salesperson || '', status: { text: 'Active', tone: 'ok' }, act: null,
         });
         sec.placed.add(u.id);
