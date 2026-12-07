@@ -451,7 +451,7 @@ const MarketingFormPage = () => {
           </Field>
           <p className="sm:col-span-2 text-[11px] text-ink-secondary">Selling prices are as billed (VAT included). The ROMI below takes VAT, discounts and returns out, and uses product costs only Finance can see.</p>
         </div>
-        <div className="mt-3"><TargetRow t={target} /></div>
+        <div className="mt-3"><TargetRow t={target} fund={f.total_requested || null} /></div>
         {preview && (preview.lines?.length > 0) && (
           <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3">
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-ink-secondary">Projected return (updates as you type)</p>
