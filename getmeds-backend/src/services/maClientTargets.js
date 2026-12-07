@@ -149,6 +149,11 @@ async function parse(v, { fund, end_date: end, department = null }) {
   if (rows.some((r) => !byId.has(r.id))) fail(400, 'VALIDATION_ERROR', 'A tagged client is not in Customers any more. Remove it and tag again.');
   if (!isYmd(end)) fail(400, 'VALIDATION_ERROR', "Enter the activity's end date first.");
   const commitment = addMonths(end, await commitmentMonths(department));
+  // Dec 7, 2026: no amounts sent at all → the expected return is split evenly (one client takes it all).
+  const expectedAll = expectedCents(fund);
+  if (expectedAll !== null && rows.every((r) => toCents(r.amount) === null)) {
+    evenSplit(expectedAll, rows.length).forEach((c, i) => { rows[i].amount = fromCents(c); });
+  }
   const out = [];
   let sum = 0;
   for (const r of rows) {
@@ -165,6 +170,13 @@ async function parse(v, { fund, end_date: end, department = null }) {
       `The clients' targets add up to ${peso(sum)}; the expected return is ${peso(expected)} (fund × ${C.ROI_TARGET_MULTIPLIER}). Make them add up to it.`);
   }
   return out;
+}
+
+/** `total` centavos split evenly over `n`, to the centavo; the last one takes what is left. */
+function evenSplit(total, n) {
+  if (!n) return [];
+  const each = Math.floor(total / n);
+  return Array.from({ length: n }, (_, i) => (i === n - 1 ? total - each * (n - 1) : each));
 }
 
 /** The day the fund was released (Manila), or null. */
@@ -510,6 +522,6 @@ function rescale(tags, fund) {
 }
 
 module.exports = {
-  parse, progress, openCycles, tracker, runAlerts, tieAll, rescale, commitmentSettings, commitmentMonths, setCommitmentMonths, addMonths,
+  parse, progress, openCycles, tracker, runAlerts, tieAll, rescale, evenSplit, commitmentSettings, commitmentMonths, setCommitmentMonths, addMonths,
   TargetError, _toCents: toCents, expectedCents
 };

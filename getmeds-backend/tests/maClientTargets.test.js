@@ -76,6 +76,11 @@ test('the amounts must add up to fund × 10, each with a commitment date on or a
   // The commitment date is the end date + 3 months, whatever is sent; the last day of a short month.
   expect(ok.map((t) => t.commitment_date)).toEqual(['2027-02-02', '2027-02-02']);
   expect(targets.addMonths('2026-11-30', 3)).toBe('2027-02-28');
+  // No amounts sent: split evenly; one client takes it all.
+  expect((await targets.parse([{ customer_id: cA }], ctx)).map((t) => t.target_amount)).toEqual(['300000.00']);
+  expect((await targets.parse([cA, cB, cC], { ...ctx, fund: 10000 })).map((t) => t.target_amount)).toEqual(['33333.33', '33333.33', '33333.34']);
+  // Some amounts but not all: still asked for.
+  await expect(targets.parse([{ customer_id: cA, target_amount: '100' }, { customer_id: cB }], ctx)).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
   expect(targets.addMonths('2026-12-31', 2)).toBe('2027-02-28');
 });
 

@@ -965,7 +965,9 @@ describe('Marketing Activities', () => {
       // The commitment date is not typed: end date (Dec 12) + 3 months (the default) = Mar 12, 2027.
       const tag = (customer_id, target_amount, commitment_date) => ({ customer_id, target_amount, commitment_date });
       expect((await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c1, '80000')] })).status).toBe(400);
-      expect((await file({ ...FORM, target_customers: [c1, c2] })).status).toBe(400);
+      // No amounts: the ₱180,000 expected return is split evenly.
+      const split = await file({ ...FORM, target_customers: [c1, c2] });
+      expect(split.body.data.ma.target_customers.map((t) => t.target_amount)).toEqual(['90000.00', '90000.00']);
       const short = await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c2, '50000')] });
       expect(short.status).toBe(400);
       expect(short.body.error.message).toMatch(/add up to ₱150,000\.00; the expected return is ₱180,000\.00/);

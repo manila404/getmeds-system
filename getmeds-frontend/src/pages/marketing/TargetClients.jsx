@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { X, Building2, Stethoscope, User, Truck, Tag, AlertTriangle, Divide, ChevronDown } from 'lucide-react';
@@ -169,18 +169,47 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, commitment
     onChange(list);
     if (auto) onSetFund(sumOf(list));
   };
+  // Dec 7, 2026: split evenly by default. While the amounts are blank or still an even split, adding
+  // or removing a client splits the expected return again; once amounts are typed, they are kept.
+  const evenly = (list) => {
+    if (expected === null || !list.length) return list;
+    const each = Math.floor(expected / list.length);
+    return list.map((t, i) => ({ ...t, target_amount: centsStr(i === list.length - 1 ? expected - each * (list.length - 1) : each) }));
+  };
+  const isDefault = (list) => {
+    if (!list.length || list.every((t) => toCents(t.target_amount) === null)) return true;
+    if (expected === null) return false;
+    const even = evenly(list);
+    return list.every((t, i) => toCents(t.target_amount) === toCents(even[i].target_amount));
+  };
+  // The fund changed while the amounts were still the even split of the old one → split the new one.
+  const prevExpected = useRef(expected);
+  useEffect(() => {
+    const before = prevExpected.current;
+    prevExpected.current = expected;
+    if (!onChange || auto || expected === null || before === expected || !value.length) return;
+    const blank = value.every((t) => toCents(t.target_amount) === null);
+    let wasEven = blank;
+    if (!blank && before !== null) {
+      const each = Math.floor(before / value.length);
+      wasEven = value.every((t, i) => toCents(t.target_amount) === (i === value.length - 1 ? before - each * (value.length - 1) : each));
+    }
+    if (wasEven) onChange(evenly(value));
+  }, [expected]); // eslint-disable-line react-hooks/exhaustive-deps
   const add = (customer) => {
     if (!customer || value.some((t) => t.customer_id === customer.id)) return;
-    const rest = !auto && left !== null && left > 0 ? centsStr(left) : '';
-    commit([...value, { customer_id: customer.id, name: customer.name, category: customer.category || null, target_amount: rest, commitment_date: '' }]);
+    const next = [...value, { customer_id: customer.id, name: customer.name, category: customer.category || null, target_amount: '', commitment_date: '' }];
+    if (auto) { commit(next); return; }
+    if (isDefault(value)) { commit(evenly(next)); return; }
+    commit(next.map((t, i) => (i === next.length - 1 ? { ...t, target_amount: left !== null && left > 0 ? centsStr(left) : '' } : t)));
+  };
+  const remove = (id) => {
+    const next = value.filter((x) => x.customer_id !== id);
+    commit(!auto && isDefault(value) ? evenly(next) : next);
   };
   const edit = (id, k, v) => commit(value.map((t) => (t.customer_id === id ? { ...t, [k]: v } : t)));
   // Even split to the centavo; the last client takes the remainder so it adds up exactly.
-  const split = () => {
-    if (expected === null || !value.length) return;
-    const each = Math.floor(expected / value.length);
-    commit(value.map((t, i) => ({ ...t, target_amount: centsStr(i === value.length - 1 ? expected - each * (value.length - 1) : each) })));
-  };
+  const split = () => commit(evenly(value));
   // Leaving a client's amount: over the fund's expected return → ask.
   const checkOver = (t) => {
     if (auto || expected === null) return;
@@ -217,7 +246,7 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, commitment
               <span className="text-sm text-ink-primary tabular-nums" title={commitment ? `The activity's end date + ${commitment.months} months` : undefined}>
                 {commitment?.date ? fmtDate(commitment.date) : <span className="text-xs text-ink-secondary">Set the end date</span>}
               </span>
-              <button type="button" disabled={disabled} onClick={() => commit(value.filter((x) => x.customer_id !== t.customer_id))}
+              <button type="button" disabled={disabled} onClick={() => remove(t.customer_id)}
                 aria-label={`Remove ${t.name}`} className="justify-self-end rounded-md p-1 text-ink-secondary hover:bg-slate-100 hover:text-red-700">
                 <X className="w-4 h-4" />
               </button>
