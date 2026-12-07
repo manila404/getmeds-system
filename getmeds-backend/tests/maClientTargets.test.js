@@ -24,9 +24,9 @@ async function insertMa(fields) {
   ).run(n, fields.status, rep, `CT ${stamp}`, fields.fund, fields.released || null, JSON.stringify(fields.tags));
   return r.lastInsertRowid;
 }
-const inv = (id, zid, date, total, status = 'paid') => db.prepare(
-  'INSERT INTO zoho_invoices (invoice_id, date, customer_id, status, total) VALUES (?, ?, ?, ?, ?)'
-).run(`${id}-${stamp}`, date, zid, status, total);
+const inv = (id, zid, date, total, status = 'paid', sp = null) => db.prepare(
+  'INSERT INTO zoho_invoices (invoice_id, date, customer_id, status, total, salesperson_name) VALUES (?, ?, ?, ?, ?, ?)'
+).run(`${id}-${stamp}`, date, zid, status, total, sp);
 
 beforeAll(async () => {
   rep = (await db.prepare("INSERT INTO users (name, email, password_hash, role, approval_status) VALUES (?, ?, 'x', 'medrep', 'approved')")
@@ -44,8 +44,11 @@ beforeAll(async () => {
     ]
   });
   await inv('before', ZA, '2026-11-01', 999999);    // before the release: not counted
-  await inv('a1', ZA, '2026-11-10', 450000);
+  await inv('a1', ZA, '2026-11-10', 400000, 'paid', `CT | REP ${stamp}`);
+  await inv('a3', ZA, '2026-11-11', 50000, 'paid', `CT | OTHER ${stamp}`); // another MedRep's order: still counts
   await inv('a2', ZA, '2026-11-20', 50000, 'void');  // void: not counted
+  await db.prepare('INSERT INTO user_salespersons (user_id, salesperson, is_primary) VALUES (?, ?, 1)').run(rep, `CT | REP ${stamp}`);
+  await db.prepare("INSERT INTO zoho_invoices (invoice_id, date, customer_id, status, total, salesperson_name) VALUES (?, '2026-11-11', ?, 'paid', 0, ?)").run(`zero-${stamp}`, ZB, `CT | REP ${stamp}`);
   await inv('b1', ZB, '2026-11-12', 30000);
   await inv('b2', ZB, '2026-12-02', 90000);          // after B's commitment date: not counted
   await db.prepare("INSERT INTO zoho_credit_notes (creditnote_id, date, customer_id, status, total) VALUES (?, '2026-11-15', ?, 'open', 5000)").run(`cn-${stamp}`, ZB);
@@ -57,6 +60,7 @@ afterAll(async () => {
   await db.prepare('DELETE FROM zoho_credit_notes WHERE creditnote_id LIKE ?').run(`%-${stamp}`);
   await db.prepare('DELETE FROM notifications WHERE recipient_id = ?').run(rep);
   await db.prepare('DELETE FROM customers WHERE id = ANY(?)').run([[cA, cB, cC]]);
+  await db.prepare('DELETE FROM user_salespersons WHERE user_id = ?').run(rep);
   await db.prepare('DELETE FROM users WHERE id = ?').run(rep);
 });
 
@@ -75,6 +79,11 @@ test('each client against its own target, from the release to its commitment dat
   const by = Object.fromEntries(rows.map((r) => [r.customer_id, r]));
   expect(by[cA]).toMatchObject({ status: 'reached', achieved: '450000.00', counted: '200000.00', window_from: '2026-11-03', window_to: '2026-11-30' });
   expect(by[cB]).toMatchObject({ status: 'missed', invoiced: '30000.00', credited: '5000.00', achieved: '25000.00', remaining: '55000.00' });
+  expect(by[cA]).toMatchObject({ by_requester: '400000.00', by_others: '50000.00' });
+  expect(by[cA].by_salesperson).toEqual([
+    { salesperson: `CT | REP ${stamp}`, amount: '400000.00', requester: true },
+    { salesperson: `CT | OTHER ${stamp}`, amount: '50000.00', requester: false }
+  ]);
   expect(by[cC]).toMatchObject({ status: 'not_linked', zoho_linked: false });
   // The big buyer counts only up to its own 200,000: 200,000 + 25,000, not 475,000.
   expect(summary).toMatchObject({ reached: 1, missed: 1, not_linked: 1, counted_total: '225000.00', expected_return: '300000.00' });
@@ -91,6 +100,13 @@ test('tagging a client again warns while its earlier cycle is not reached; a rea
   expect(onMa2[cB].map((x) => x.ma_id)).toEqual([ma1]);
   // A third request for B now sees both open cycles.
   expect((await targets.openCycles([cB]))[cB].map((x) => x.ma_id)).toEqual([ma1, ma2]);
+});
+
+test("the tracker names the requester's team (null when not placed)", async () => {
+  const ma = await db.prepare('SELECT m.*, u.name AS requester_name FROM ma_requests m JOIN users u ON u.id = m.requester_id WHERE m.id = ?').get(ma1);
+  const rows = await targets.tracker([ma], { today: '2026-12-07' });
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toMatchObject({ ma_id: ma1, requester: `CT rep ${stamp}`, division: null, team: null });
 });
 
 test('alerts go once: reached to the requester, missed to the requester and approvers', async () => {

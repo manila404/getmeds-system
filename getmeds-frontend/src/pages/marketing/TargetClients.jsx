@@ -224,6 +224,14 @@ export const TargetProgress = ({ data }) => {
                 {r.status === 'in_progress' && <span>{r.days_left} day{r.days_left === 1 ? '' : 's'} left · {peso(r.remaining)} to go</span>}
                 {r.status === 'not_linked' && <span>This customer has no Zoho customer yet, so its invoices can&apos;t be found.</span>}
               </div>
+              {/* Dec 7, 2026: whose Zoho name the sales came in under; another MedRep's order for this client still counts. */}
+              {(r.by_salesperson || []).length > 0 && (
+                <p className="mt-1 text-[11px] text-ink-secondary">
+                  By {r.by_salesperson.map((b, i) => (
+                    <span key={b.salesperson || i}>{i > 0 && ' · '}<span className={b.requester ? 'font-semibold text-ink-primary' : ''}>{b.salesperson || 'no salesperson'}{b.requester ? ' (filer)' : ''}</span> {peso(b.amount)}</span>
+                  ))}
+                </p>
+              )}
               {r.achieved != null && (
                 <div className="mt-1.5 h-1.5 rounded-full bg-slate-100 overflow-hidden" aria-hidden="true">
                   <div className={`h-full ${r.status === 'reached' ? 'bg-emerald-500' : r.status === 'missed' ? 'bg-red-400' : 'bg-getmeds-blue'}`} style={{ width: `${pct}%` }} />

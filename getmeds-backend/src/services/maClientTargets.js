@@ -115,17 +115,39 @@ async function parse(v, { fund, start_date: start, end_date: end }) {
 /** The day the fund was released (Manila), or null. */
 const releaseDate = (ma) => (ma.advance_posted_at && !BEFORE_RELEASE.includes(ma.status) ? manilaDate(new Date(ma.advance_posted_at)) : null);
 
-/** Sales (centavos) for Zoho customer `zid` from `from` to `to`, both inclusive. */
+/**
+ * Sales (centavos) for Zoho customer `zid` from `from` to `to`, both inclusive. Every salesperson's
+ * sales count (Dec 7, 2026: a client ordering through another MedRep in the window is still a return
+ * on the activity); `by` says whose Zoho name they came in under.
+ */
 async function salesOf(zid, from, to) {
   const inv = await db.prepare(
-    `SELECT COALESCE(SUM(total), 0) AS t, COUNT(*) AS n FROM zoho_invoices WHERE customer_id = ? AND date >= ? AND date <= ? AND ${COUNTED}`
-  ).get(zid, from, to);
+    `SELECT coalesce(salesperson_name, '') AS sp, COALESCE(SUM(total), 0) AS t, COUNT(*) AS n FROM zoho_invoices
+      WHERE customer_id = ? AND date >= ? AND date <= ? AND ${COUNTED} GROUP BY 1`
+  ).all(zid, from, to);
   const cn = await db.prepare(
-    `SELECT COALESCE(SUM(total), 0) AS t FROM zoho_credit_notes WHERE customer_id = ? AND date >= ? AND date <= ? AND ${COUNTED}`
-  ).get(zid, from, to);
-  const invoiced = Math.round(Number(inv.t) * 100);
-  const credited = Math.round(Number(cn.t) * 100);
-  return { invoiced, credited, invoices: Number(inv.n), net: invoiced - credited };
+    `SELECT coalesce(salesperson_name, '') AS sp, COALESCE(SUM(total), 0) AS t FROM zoho_credit_notes
+      WHERE customer_id = ? AND date >= ? AND date <= ? AND ${COUNTED} GROUP BY 1`
+  ).all(zid, from, to);
+  const by = new Map();
+  let invoiced = 0; let credited = 0; let invoices = 0;
+  for (const r of inv) {
+    const c = Math.round(Number(r.t) * 100);
+    invoiced += c; invoices += Number(r.n);
+    by.set(r.sp, (by.get(r.sp) || 0) + c);
+  }
+  for (const r of cn) {
+    const c = Math.round(Number(r.t) * 100);
+    credited += c;
+    by.set(r.sp, (by.get(r.sp) || 0) - c);
+  }
+  return { invoiced, credited, invoices, net: invoiced - credited, by };
+}
+
+/** The requester's own Zoho salesperson names (lower case), to tell their sales from others'. */
+async function namesOf(userId) {
+  const rows = await db.prepare('SELECT salesperson FROM user_salespersons WHERE user_id = ?').all(userId);
+  return new Set(rows.map((r) => String(r.salesperson || '').toLowerCase()));
 }
 
 /**
@@ -138,6 +160,7 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
   const zids = await db.prepare('SELECT id, zoho_contact_id FROM customers WHERE id = ANY(?)').all([tags.map((t) => t.customer_id)]);
   const zidOf = new Map(zids.map((r) => [r.id, r.zoho_contact_id || null]));
   const released = releaseDate(ma);
+  const own = await namesOf(ma.requester_id);
   const rows = [];
   for (const t of tags) {
     const target = toCents(t.target_amount);
@@ -155,11 +178,16 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
     else {
       const to = t.commitment_date < today ? t.commitment_date : today;
       row.window_to = to;
-      const s = to >= released ? await salesOf(zid, released, to) : { invoiced: 0, credited: 0, invoices: 0, net: 0 };
+      const s = to >= released ? await salesOf(zid, released, to) : { invoiced: 0, credited: 0, invoices: 0, net: 0, by: new Map() };
       const net = Math.max(0, s.net);
       const counted = Math.min(net, target);
+      const by = [...s.by.entries()].filter(([, c]) => c !== 0)
+        .map(([name, c]) => ({ salesperson: name || null, amount: fromCents(c), requester: own.has(String(name).toLowerCase()) }))
+        .sort((a, b) => Number(b.amount) - Number(a.amount));
+      const mine = by.filter((x) => x.requester).reduce((a, x) => a + (toCents(x.amount) || 0), 0);
       Object.assign(row, {
         invoiced: fromCents(s.invoiced), credited: fromCents(s.credited), invoices: s.invoices,
+        by_salesperson: by, by_requester: fromCents(Math.max(0, mine)), by_others: fromCents(Math.max(0, s.net - Math.max(0, mine))),
         achieved: fromCents(net), counted: fromCents(counted), remaining: fromCents(target - counted),
         pct: Math.round((net / target) * 1000) / 10
       });
@@ -222,14 +250,28 @@ async function openCycles(customerIds, { excludeMaId = null, beforeMaId = null, 
   return out;
 }
 
-/** Every cycle of the MKTGs in `mas` (the tracker list), newest MKTG first. */
+/**
+ * Every cycle of the MKTGs in `mas` (the tracker list), newest MKTG first, with the requester's
+ * division and team as placed in the sales structure today (Dec 7, 2026: to compare teams).
+ */
 async function tracker(mas, { today = manilaDate() } = {}) {
+  const chain = require('./maApprovalChain');
+  const chans = await chain.channels();
+  const placed = new Map();
+  const teamOf = async (userId) => {
+    if (!placed.has(userId)) {
+      const p = await chain.placement(userId, chans);
+      placed.set(userId, p ? { division: p.channel.division, team: p.channel.label } : { division: null, team: null });
+    }
+    return placed.get(userId);
+  };
   const out = [];
   for (const ma of mas) {
     if (!ma.target_customers || CLOSED.includes(ma.status)) continue;
     const { rows } = await progress(ma, { today });
+    const where = await teamOf(ma.requester_id);
     for (const r of rows) {
-      out.push({ ...r, ma_id: ma.id, number: mktgNo(ma.ma_number), title: ma.title, requester: ma.requester_name || null, ma_status: ma.status, department: ma.department });
+      out.push({ ...r, ma_id: ma.id, number: mktgNo(ma.ma_number), title: ma.title, requester: ma.requester_name || null, ma_status: ma.status, department: ma.department, ...where });
     }
   }
   return out;

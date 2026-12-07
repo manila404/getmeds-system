@@ -20,6 +20,7 @@ const fmtDate = (d) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('en-PH'
 const ClientTargetsPage = () => {
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
+  const [team, setTeam] = useState('');
   const query = useQuery({
     queryKey: ['marketing', 'client-targets'],
     queryFn: () => client.get('/api/marketing/client-targets').then((r) => r.data?.data?.rows || []),
@@ -32,11 +33,15 @@ const ClientTargetsPage = () => {
     c.attention = (c.not_linked || 0) + (c.no_commitment || 0);
     return c;
   }, [all]);
+  // Dec 7, 2026: by the requester's division / team (as placed in the sales structure today).
+  const teamKey = (r) => (r.division ? `${r.division}${r.team && r.team !== r.division ? ` · ${r.team}` : ''}` : 'Not placed');
+  const teams = useMemo(() => [...new Set(all.map(teamKey))].sort(), [all]);
   const rows = all.filter((r) => {
+    if (team && teamKey(r) !== team) return false;
     if (status === 'attention' ? !['not_linked', 'no_commitment'].includes(r.status) : status && r.status !== status) return false;
     if (!q.trim()) return true;
     const s = q.trim().toLowerCase();
-    return [r.name, r.number, r.requester, r.title, r.department].some((v) => String(v || '').toLowerCase().includes(s));
+    return [r.name, r.number, r.requester, r.title, r.department, teamKey(r)].some((v) => String(v || '').toLowerCase().includes(s));
   });
   const totals = rows.reduce((t, r) => ({ target: t.target + Number(r.target_amount || 0), counted: t.counted + Number(r.counted || 0) }), { target: 0, counted: 0 });
 
@@ -57,7 +62,12 @@ const ClientTargetsPage = () => {
             {label}{k ? ` (${counts[k] || 0})` : ` (${all.length})`}
           </button>
         ))}
-        <label className="ml-auto relative">
+        <select value={team} onChange={(e) => setTeam(e.target.value)} aria-label="Team"
+          className="ml-auto rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+          <option value="">All teams</option>
+          {teams.map((t) => <option key={t} value={t}>{t}</option>)}
+        </select>
+        <label className="relative">
           <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Client, MKTG, MedRep…"
             className="w-64 rounded-md border border-slate-300 bg-white pl-8 pr-2 py-1.5 text-sm" />
@@ -77,7 +87,7 @@ const ClientTargetsPage = () => {
             <table className="min-w-full text-sm">
               <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-ink-secondary">
                 <tr>
-                  <th className="px-3 py-2">Client</th><th className="px-3 py-2">MKTG / MedRep</th>
+                  <th className="px-3 py-2">Client</th><th className="px-3 py-2">MKTG / MedRep</th><th className="px-3 py-2">Team</th>
                   <th className="px-3 py-2 text-right">Target</th><th className="px-3 py-2 text-right">Sales</th>
                   <th className="px-3 py-2">Commitment</th><th className="px-3 py-2">Status</th>
                 </tr>
@@ -90,9 +100,16 @@ const ClientTargetsPage = () => {
                       <Link to={`/marketing/${r.ma_id}`} className="font-semibold text-getmeds-blue hover:underline">{r.number}</Link>
                       <div className="text-xs text-ink-secondary">{r.requester}</div>
                     </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap text-xs">{teamKey(r)}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">{r.target_amount ? peso(r.target_amount) : '—'}</td>
                     <td className="px-3 py-2.5 text-right tabular-nums whitespace-nowrap">
-                      {r.achieved != null ? <>{peso(r.achieved)}<div className="text-xs text-ink-secondary">{r.pct}%</div></> : '—'}
+                      {r.achieved != null ? (
+                        <>
+                          {peso(r.achieved)}
+                          <div className="text-xs text-ink-secondary">{r.pct}%</div>
+                          {Number(r.by_others) > 0 && <div className="text-[11px] text-ink-secondary" title="Orders under other MedReps' Zoho names in the window still count">{peso(r.by_others)} by other reps</div>}
+                        </>
+                      ) : '—'}
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       {fmtDate(r.commitment_date)}
