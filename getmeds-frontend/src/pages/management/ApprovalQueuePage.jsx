@@ -2,7 +2,24 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { CheckCircle, Clock, RefreshCw, ShieldCheck, XCircle, Undo2, ExternalLink, UserCheck, UserMinus } from 'lucide-react';
+import {
+  CheckCircle,
+  Clock,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+  Undo2,
+  ExternalLink,
+  UserCheck,
+  UserMinus,
+  Search,
+  LayoutList,
+  Rows3,
+  ArrowUpDown,
+  CalendarDays,
+  Flame,
+  X,
+} from 'lucide-react';
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import ApproveOrderModal from '../../components/orders/ApproveOrderModal';
@@ -10,8 +27,9 @@ import {
   OrderClassificationBadges,
   ManagementCaterBadge,
   TRANSACTION_KIND_META,
-  inferTransactionKind
+  inferTransactionKind,
 } from '../../components/management/OrderClassificationBadges';
+import { formatPHT, parseDate } from '../../utils/dateUtils';
 
 const KIND_FILTERS = [
   { key: 'all', label: 'All types' },
@@ -30,18 +48,115 @@ const CATER_FILTERS = [
   { key: 'others', label: 'Catered by others' },
 ];
 
+const SORT_OPTIONS = [
+  { key: 'oldest', label: 'Oldest first (FIFO)' },
+  { key: 'newest', label: 'Newest first' },
+  { key: 'highest', label: 'Highest amount' },
+];
+
+const PREFS_KEY = 'getmeds_approval_queue_prefs_v1';
+
+function loadPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
+    return {
+      sortOrder: SORT_OPTIONS.some((s) => s.key === raw.sortOrder) ? raw.sortOrder : 'oldest',
+      viewMode: raw.viewMode === 'compact' ? 'compact' : 'cards',
+      groupByDate: typeof raw.groupByDate === 'boolean' ? raw.groupByDate : true,
+    };
+  } catch {
+    return { sortOrder: 'oldest', viewMode: 'cards', groupByDate: true };
+  }
+}
+
+function savePrefs(next) {
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function orderSubmittedMs(order) {
+  const d = parseDate(order.submitted_at || order.created_at);
+  return d ? d.getTime() : 0;
+}
+
+function waitingHoursNum(order) {
+  const ms = orderSubmittedMs(order);
+  if (!ms) return 0;
+  return Math.max(0, (Date.now() - ms) / 3600000);
+}
+
+function formatWaitLabel(hours) {
+  if (!Number.isFinite(hours) || hours <= 0) return 'Just now';
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
+  if (hours < 24) return `${hours.toFixed(1)}h`;
+  const days = Math.floor(hours / 24);
+  const remH = Math.round(hours % 24);
+  return remH > 0 ? `${days}d ${remH}h` : `${days}d`;
+}
+
+function waitTone(hours) {
+  if (hours >= 4) return 'bg-rose-50 text-rose-700 border-rose-200';
+  if (hours >= 1) return 'bg-amber-50 text-amber-800 border-amber-200';
+  return 'bg-slate-100 text-slate-600 border-slate-200';
+}
+
+function phtDateKey(dateInput) {
+  const d = parseDate(dateInput);
+  if (!d) return 'unknown';
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Manila',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(d);
+}
+
+function phtDateGroupLabel(dateKey, sampleDate) {
+  if (dateKey === 'unknown') return 'Earlier';
+  const todayKey = phtDateKey(new Date());
+  const yestKey = phtDateKey(new Date(Date.now() - 86400000));
+  const formatted = formatPHT(sampleDate, 'date');
+  if (dateKey === todayKey) return `Today · ${formatted}`;
+  if (dateKey === yestKey) return `Yesterday · ${formatted}`;
+  return formatted;
+}
+
 const ApprovalQueuePage = () => {
   const qc = useQueryClient();
   const { user } = useAuth();
-  const { data, isLoading, refetch, isFetching } = useQuery({
-    queryKey: ['management-approval-queue'],
-    queryFn: () => client.get('/api/management/orders', { params: { status: 'pending_management_approval', limit: 100 } }).then(r => r.data),
-    refetchInterval: 30000
-  });
-  const orders = data?.data?.orders || [];
+
+  const initialPrefs = useMemo(loadPrefs, []);
+  const [sortOrder, setSortOrder] = useState(initialPrefs.sortOrder);
+  const [viewMode, setViewMode] = useState(initialPrefs.viewMode);
+  const [groupByDate, setGroupByDate] = useState(initialPrefs.groupByDate);
 
   const [kindFilter, setKindFilter] = useState('all');
   const [caterFilter, setCaterFilter] = useState('all');
+  const [agedOnly, setAgedOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const updatePref = (patch) => {
+    const next = { sortOrder, viewMode, groupByDate, ...patch };
+    if (patch.sortOrder !== undefined) setSortOrder(patch.sortOrder);
+    if (patch.viewMode !== undefined) setViewMode(patch.viewMode);
+    if (patch.groupByDate !== undefined) setGroupByDate(patch.groupByDate);
+    savePrefs(next);
+  };
+
+  const { data, isLoading, refetch, isFetching } = useQuery({
+    queryKey: ['management-approval-queue', sortOrder],
+    queryFn: () =>
+      client
+        .get('/api/management/orders', {
+          params: { status: 'pending_management_approval', limit: 100, sort: sortOrder },
+        })
+        .then((r) => r.data),
+    refetchInterval: 30000,
+  });
+  const orders = data?.data?.orders || [];
 
   // { id, mode: 'reject' | 'send-back' } | null — one reason box at a time.
   const [actionTarget, setActionTarget] = useState(null);
@@ -51,33 +166,35 @@ const ApprovalQueuePage = () => {
   const [approving, setApproving] = useState(null); // { id, ref } | null
   const onApproved = (res) => {
     const synced = res?.data?.zoho_sync_status === 'synced' || res?.data?.zoho_sync_status === 'skipped';
-    toast.success(synced
-      ? 'Approved — Sales Order created in Zoho.'
-      : 'Approved — Zoho sync failed and was queued for automatic retry (see the order for details).');
+    toast.success(
+      synced
+        ? 'Approved — Sales Order created in Zoho.'
+        : 'Approved — Zoho sync failed and was queued for automatic retry (see the order for details).'
+    );
     setApproving(null);
     qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
   };
 
   const rejectMutation = useMutation({
-    mutationFn: ({ id, reason }) => client.post(`/api/orders/${id}/reject`, { reason }).then(r => r.data),
+    mutationFn: ({ id, reason }) => client.post(`/api/orders/${id}/reject`, { reason }).then((r) => r.data),
     onSuccess: () => {
       toast.success('Rejected. The MedRep has been notified and the order is on hold.');
       setActionTarget(null);
       setActionReason('');
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
     },
-    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not record that')
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not record that'),
   });
 
   const sendBackMutation = useMutation({
-    mutationFn: ({ id, reason }) => client.post(`/api/orders/${id}/send-back`, { reason }).then(r => r.data),
+    mutationFn: ({ id, reason }) => client.post(`/api/orders/${id}/send-back`, { reason }).then((r) => r.data),
     onSuccess: () => {
       toast.success('Sent back to the MedRep to fix and resubmit.');
       setActionTarget(null);
       setActionReason('');
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
     },
-    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not send that order back')
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not send that order back'),
   });
 
   const caterMutation = useMutation({
@@ -86,7 +203,7 @@ const ApprovalQueuePage = () => {
       toast.success(res?.data?.message || 'Order catered by you.');
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
     },
-    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not cater this order')
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not cater this order'),
   });
 
   const releaseCaterMutation = useMutation({
@@ -95,7 +212,7 @@ const ApprovalQueuePage = () => {
       toast.success(res?.data?.message || 'Catering released.');
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
     },
-    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not release this order')
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not release this order'),
   });
 
   const kindCounts = useMemo(() => {
@@ -119,8 +236,26 @@ const ApprovalQueuePage = () => {
     return counts;
   }, [orders, user?.id]);
 
+  const queueStats = useMemo(() => {
+    let totalValue = 0;
+    let agedCount = 0;
+    let oldestOrder = null;
+    let oldestHours = 0;
+    for (const o of orders) {
+      totalValue += Number(o.total_amount) || 0;
+      const h = waitingHoursNum(o);
+      if (h >= 4) agedCount += 1;
+      if (!oldestOrder || h > oldestHours) {
+        oldestOrder = o;
+        oldestHours = h;
+      }
+    }
+    return { totalValue, agedCount, oldestOrder, oldestHours };
+  }, [orders]);
+
   const filteredOrders = useMemo(() => {
-    return orders.filter((o) => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = orders.filter((o) => {
       if (kindFilter === 'csp') {
         if (!o.classification?.is_csp) return false;
       } else if (kindFilter !== 'all' && inferTransactionKind(o) !== kindFilter) {
@@ -131,40 +266,413 @@ const ApprovalQueuePage = () => {
       if (caterFilter === 'mine' && !isMe) return false;
       if (caterFilter === 'open' && mc) return false;
       if (caterFilter === 'others' && (!mc || isMe)) return false;
+      if (agedOnly && waitingHoursNum(o) < 4) return false;
+      if (q) {
+        const hay = [
+          o.getmeds_order_id,
+          o.customer_name,
+          o.medrep_name,
+          o.division,
+          o.intake_source,
+          o.intake_payment_terms,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
       return true;
     });
-  }, [orders, kindFilter, caterFilter, user?.id]);
 
-  const waitingHours = (order) => {
-    if (!order.submitted_at) return '—';
-    const h = (Date.now() - new Date(order.submitted_at).getTime()) / 3600000;
-    return h < 1 ? `${Math.round(h * 60)}m` : `${h.toFixed(1)}h`;
+    const sorted = [...list];
+    if (sortOrder === 'oldest') {
+      sorted.sort((a, b) => (orderSubmittedMs(a) - orderSubmittedMs(b)) || (Number(a.id) - Number(b.id)));
+    } else if (sortOrder === 'highest') {
+      sorted.sort((a, b) => (Number(b.total_amount || 0) - Number(a.total_amount || 0)) || (orderSubmittedMs(a) - orderSubmittedMs(b)));
+    } else {
+      sorted.sort((a, b) => (orderSubmittedMs(b) - orderSubmittedMs(a)) || (Number(b.id) - Number(a.id)));
+    }
+    return sorted;
+  }, [orders, kindFilter, caterFilter, agedOnly, searchQuery, sortOrder, user?.id]);
+
+  // First uncatered order in FIFO mode gets a subtle "Up Next" highlight.
+  const upNextOrderId = useMemo(() => {
+    if (sortOrder !== 'oldest') return null;
+    const firstOpen = filteredOrders.find((o) => !o.management_catered);
+    return firstOpen ? firstOpen.id : null;
+  }, [filteredOrders, sortOrder]);
+
+  const groupedSections = useMemo(() => {
+    if (!groupByDate || sortOrder === 'highest') {
+      return [{ key: 'all', label: null, orders: filteredOrders.map((o, i) => ({ order: o, queueIndex: i + 1 })) }];
+    }
+    const map = new Map();
+    filteredOrders.forEach((o, i) => {
+      const ts = o.submitted_at || o.created_at;
+      const key = phtDateKey(ts);
+      if (!map.has(key)) {
+        map.set(key, { key, label: phtDateGroupLabel(key, ts), orders: [] });
+      }
+      map.get(key).orders.push({ order: o, queueIndex: i + 1 });
+    });
+    return Array.from(map.values());
+  }, [filteredOrders, groupByDate, sortOrder]);
+
+  const hasActiveFilters = kindFilter !== 'all' || caterFilter !== 'all' || agedOnly || Boolean(searchQuery.trim());
+
+  const clearAllFilters = () => {
+    setKindFilter('all');
+    setCaterFilter('all');
+    setAgedOnly(false);
+    setSearchQuery('');
+  };
+
+  const renderReasonBox = (order) => {
+    const rejectBusy = rejectMutation.isPending && rejectMutation.variables?.id === order.id;
+    const sendBackBusy = sendBackMutation.isPending && sendBackMutation.variables?.id === order.id;
+    const isReject = actionTarget?.mode === 'reject';
+    return (
+      <div
+        className={`rounded-lg border p-3 space-y-2 ${
+          isReject ? 'border-state-error/40 bg-state-error-light' : 'border-getmeds-blue/40 bg-getmeds-blue/5'
+        }`}
+      >
+        <label className={`block text-xs font-semibold ${isReject ? 'text-red-900' : 'text-getmeds-blue-dark'}`}>
+          {isReject ? 'Why is this order being rejected?' : 'What does the MedRep need to fix?'}
+        </label>
+        <textarea
+          autoFocus
+          rows={2}
+          value={actionReason}
+          onChange={(e) => setActionReason(e.target.value)}
+          placeholder={
+            isReject
+              ? 'e.g. wrong customer selected — resubmit against the correct account'
+              : 'e.g. wrong Division — please correct and resubmit'
+          }
+          className={`w-full text-sm rounded-md border px-2.5 py-1.5 bg-white focus:outline-none focus:ring-1 ${
+            isReject ? 'border-red-300 focus:ring-red-400' : 'border-getmeds-blue/40 focus:ring-getmeds-blue'
+          }`}
+        />
+        <div className="flex gap-2">
+          {isReject ? (
+            <button
+              disabled={!actionReason.trim() || rejectBusy}
+              onClick={() => rejectMutation.mutate({ id: order.id, reason: actionReason.trim() })}
+              className="px-3 py-1.5 rounded-md bg-state-error text-white text-xs font-semibold disabled:opacity-50"
+            >
+              {rejectBusy ? 'Rejecting…' : 'Reject order'}
+            </button>
+          ) : (
+            <button
+              disabled={!actionReason.trim() || sendBackBusy}
+              onClick={() => sendBackMutation.mutate({ id: order.id, reason: actionReason.trim() })}
+              className="px-3 py-1.5 rounded-md bg-getmeds-blue text-white text-xs font-semibold disabled:opacity-50"
+            >
+              {sendBackBusy ? 'Sending back…' : 'Send back to MedRep'}
+            </button>
+          )}
+          <button
+            onClick={() => {
+              setActionTarget(null);
+              setActionReason('');
+            }}
+            className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-ink-secondary hover:bg-slate-50"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderActionButtons = (order, { compact = false } = {}) => {
+    const approveBusy = approving?.id === order.id;
+    const caterBusy =
+      (caterMutation.isPending && caterMutation.variables?.id === order.id) ||
+      (releaseCaterMutation.isPending && releaseCaterMutation.variables?.id === order.id);
+    const mc = order.management_catered;
+    const cateredByMe = Boolean(mc) && String(mc.by_id) === String(user?.id);
+    const cateredByOther = Boolean(mc) && !cateredByMe;
+    const pad = compact ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs';
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          disabled={approveBusy}
+          onClick={() => setApproving({ id: order.id, ref: order.getmeds_order_id })}
+          className={`inline-flex items-center gap-1.5 rounded-md bg-pharmacy-green text-white font-semibold hover:opacity-90 disabled:opacity-50 shadow-2xs ${pad}`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          {approveBusy ? 'Syncing…' : compact ? 'Approve' : 'Approve — sync to Zoho'}
+        </button>
+        <button
+          disabled={approveBusy}
+          onClick={() => {
+            setActionTarget({ id: order.id, mode: 'send-back' });
+            setActionReason('');
+          }}
+          className={`inline-flex items-center gap-1 rounded-md border border-getmeds-blue/40 bg-white text-getmeds-blue-dark font-semibold hover:bg-getmeds-blue/10 disabled:opacity-50 ${pad}`}
+        >
+          <Undo2 className="w-3.5 h-3.5" /> Send Back
+        </button>
+        <button
+          disabled={approveBusy}
+          onClick={() => {
+            setActionTarget({ id: order.id, mode: 'reject' });
+            setActionReason('');
+          }}
+          className={`inline-flex items-center gap-1 rounded-md border border-state-error/40 bg-white text-state-error font-semibold hover:bg-state-error-light disabled:opacity-50 ${pad}`}
+        >
+          <XCircle className="w-3.5 h-3.5" /> Reject
+        </button>
+        {cateredByMe ? (
+          <button
+            type="button"
+            disabled={caterBusy}
+            onClick={() => releaseCaterMutation.mutate({ id: order.id })}
+            className={`inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white text-ink-secondary font-semibold hover:bg-surface disabled:opacity-50 ${pad}`}
+            title="Release catering so another Management user can handle this order"
+          >
+            <UserMinus className="w-3.5 h-3.5" /> Release
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={caterBusy}
+            onClick={() => caterMutation.mutate({ id: order.id })}
+            className={`inline-flex items-center gap-1 rounded-md border font-semibold disabled:opacity-50 ${pad} ${
+              cateredByOther
+                ? 'border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50'
+                : 'border-slate-300 bg-white text-ink-primary hover:bg-surface'
+            }`}
+            title={cateredByOther ? `Take over Management handling from ${mc.by}` : 'Tag this order as catered by you'}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            {cateredByOther ? (compact ? 'Take over' : `Take over from ${mc.by}`) : 'Cater'}
+          </button>
+        )}
+      </div>
+    );
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
+    <div className="space-y-5">
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold text-ink-primary">Approval Queue</h1>
           <p className="text-sm text-ink-secondary mt-1">
             Orders a MedRep submitted, waiting for your go-ahead before they sync to Zoho as a Sales Order.
-            Click <strong>Cater</strong> to tag orders you are handling so Management doesn’t double-work the same order.
+            Click <strong>Cater</strong> to tag orders you are handling so Management doesn&rsquo;t double-work the same order.
           </p>
         </div>
-        <button onClick={() => refetch()} className="flex items-center gap-1.5 px-3 py-2 border border-slate-200 rounded-md text-sm text-ink-secondary hover:bg-surface hover:text-ink-primary shrink-0">
+        <button
+          onClick={() => refetch()}
+          className="flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white rounded-lg text-sm font-medium text-ink-secondary hover:bg-surface hover:text-ink-primary shrink-0 shadow-2xs"
+        >
           <RefreshCw className={`w-4 h-4 ${isFetching ? 'animate-spin' : ''}`} /> Refresh
         </button>
       </div>
 
-      <div className="bg-white shadow rounded-lg overflow-hidden border border-slate-200">
-        <div className="px-4 py-3 border-b border-slate-200 bg-surface space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-state-warning" />
-              <h2 className="text-sm font-semibold text-ink-primary">
-                Awaiting approval ({filteredOrders.length}{filteredOrders.length !== orders.length ? ` of ${orders.length}` : ''})
-              </h2>
+      {/* Queue Pulse Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-2xs">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">Awaiting Approval</p>
+          <div className="flex items-baseline justify-between gap-2 mt-1">
+            <span className="text-2xl font-bold text-ink-primary">{orders.length}</span>
+            <span className="text-xs font-semibold text-ink-secondary">
+              ₱{queueStats.totalValue.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+            </span>
+          </div>
+        </div>
+
+        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-2xs">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">Oldest Waiting</p>
+          <div className="flex items-baseline justify-between gap-2 mt-1">
+            <span
+              className={`text-2xl font-bold ${
+                queueStats.oldestHours >= 4
+                  ? 'text-rose-600'
+                  : queueStats.oldestHours >= 1
+                    ? 'text-amber-600'
+                    : 'text-emerald-600'
+              }`}
+            >
+              {queueStats.oldestOrder ? formatWaitLabel(queueStats.oldestHours) : '—'}
+            </span>
+            {queueStats.oldestOrder && (
+              <Link
+                to={`/orders/${queueStats.oldestOrder.id}`}
+                className="text-[11px] font-mono font-semibold text-getmeds-blue hover:underline truncate"
+              >
+                {queueStats.oldestOrder.getmeds_order_id}
+              </Link>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setAgedOnly((v) => !v)}
+          className={`text-left rounded-xl border px-4 py-3 shadow-2xs transition-all ${
+            agedOnly
+              ? 'bg-rose-50 border-rose-300 ring-2 ring-rose-200'
+              : 'bg-white border-slate-200 hover:border-slate-300'
+          }`}
+        >
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary flex items-center gap-1">
+            <Flame className={`w-3.5 h-3.5 ${queueStats.agedCount > 0 ? 'text-rose-500' : 'text-slate-400'}`} />
+            Waiting 4h+
+          </p>
+          <div className="flex items-baseline justify-between gap-2 mt-1">
+            <span className={`text-2xl font-bold ${queueStats.agedCount > 0 ? 'text-rose-600' : 'text-ink-primary'}`}>
+              {queueStats.agedCount}
+            </span>
+            <span className="text-[11px] font-medium text-ink-secondary">
+              {agedOnly ? 'Filter active' : 'Click to focus'}
+            </span>
+          </div>
+        </button>
+
+        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-2xs">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">Workload Split</p>
+          <div className="flex items-center justify-between gap-2 mt-1.5">
+            <button
+              type="button"
+              onClick={() => setCaterFilter((prev) => (prev === 'open' ? 'all' : 'open'))}
+              className={`text-xs font-semibold px-2 py-0.5 rounded-md border transition-colors ${
+                caterFilter === 'open'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-slate-50 text-ink-primary border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Uncatered: {caterCounts.open}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCaterFilter((prev) => (prev === 'mine' ? 'all' : 'mine'))}
+              className={`text-xs font-semibold px-2 py-0.5 rounded-md border transition-colors ${
+                caterFilter === 'mine'
+                  ? 'bg-emerald-600 text-white border-emerald-600'
+                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+              }`}
+            >
+              Mine: {caterCounts.mine}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Queue Container */}
+      <div className="bg-white shadow-sm rounded-xl overflow-hidden border border-slate-200">
+        {/* Toolbar */}
+        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 space-y-3">
+          {/* Row 1: Search + Sort + Group + View Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[210px] max-w-sm">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter by order #, customer, MedRep, division…"
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-ink-primary placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-getmeds-blue/30 focus:border-getmeds-blue"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-ink-primary"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Sort Order Control */}
+              <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
+                <ArrowUpDown className="w-3.5 h-3.5 text-getmeds-blue shrink-0" />
+                <select
+                  aria-label="Sort approval queue"
+                  value={sortOrder}
+                  onChange={(e) => updatePref({ sortOrder: e.target.value })}
+                  className="text-xs font-semibold text-ink-primary bg-transparent focus:outline-none cursor-pointer pr-1"
+                >
+                  {SORT_OPTIONS.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Group by Date Toggle */}
+              {sortOrder !== 'highest' && (
+                <button
+                  type="button"
+                  onClick={() => updatePref({ groupByDate: !groupByDate })}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                    groupByDate
+                      ? 'bg-sky-50 text-sky-900 border-sky-200'
+                      : 'bg-white text-ink-secondary border-slate-200 hover:bg-slate-50'
+                  }`}
+                  title="Group orders by submission date"
+                >
+                  <CalendarDays className="w-3.5 h-3.5" />
+                  By day
+                </button>
+              )}
+
+              {/* View Mode Switch */}
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="View density">
+                <button
+                  type="button"
+                  onClick={() => updatePref({ viewMode: 'cards' })}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    viewMode === 'cards' ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <LayoutList className="w-3.5 h-3.5" /> Cards
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updatePref({ viewMode: 'compact' })}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    viewMode === 'compact' ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <Rows3 className="w-3.5 h-3.5" /> Compact
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: Order Type & Catering Filter Pills */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by order classification">
+              {KIND_FILTERS.map((f) => {
+                const count = kindCounts[f.key] || 0;
+                if (f.key !== 'all' && count === 0 && kindFilter !== f.key) return null;
+                return (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setKindFilter(f.key)}
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors ${
+                      kindFilter === f.key
+                        ? 'bg-getmeds-blue text-white border-getmeds-blue'
+                        : 'bg-white text-ink-secondary border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {f.label} <span className="opacity-80">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by Management catering">
               {CATER_FILTERS.map((f) => (
                 <button
@@ -180,198 +688,264 @@ const ApprovalQueuePage = () => {
                   {f.label} <span className="opacity-75">({caterCounts[f.key]})</span>
                 </button>
               ))}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by order classification">
-            {KIND_FILTERS.map((f) => {
-              const count = kindCounts[f.key] || 0;
-              if (f.key !== 'all' && count === 0 && kindFilter !== f.key) return null;
-              return (
+              {hasActiveFilters && (
                 <button
-                  key={f.key}
                   type="button"
-                  onClick={() => setKindFilter(f.key)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors ${
-                    kindFilter === f.key
-                      ? 'bg-getmeds-blue text-white border-getmeds-blue'
-                      : 'bg-white text-ink-secondary border-slate-200 hover:bg-slate-50'
-                  }`}
+                  onClick={clearAllFilters}
+                  className="text-xs font-semibold text-getmeds-blue hover:underline ml-1"
                 >
-                  {f.label} <span className="opacity-80">({count})</span>
+                  Reset
                 </button>
-              );
-            })}
+              )}
+            </div>
           </div>
         </div>
 
+        {/* Queue Body */}
         {isLoading ? (
-          <div className="flex justify-center py-12"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-getmeds-blue" /></div>
+          <div className="flex justify-center py-12">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-getmeds-blue" />
+          </div>
         ) : filteredOrders.length === 0 ? (
           <div className="text-center py-12 text-ink-secondary">
             <CheckCircle className="w-10 h-10 mx-auto mb-2 text-pharmacy-green" />
-            <p className="text-sm">
+            <p className="text-sm font-medium">
               {orders.length === 0 ? 'No MedRep orders currently waiting on you' : 'No waiting orders match the selected filters'}
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="mt-2 text-xs font-semibold text-getmeds-blue hover:underline"
+              >
+                Clear all filters
+              </button>
+            )}
           </div>
         ) : (
-          <ul className="divide-y divide-slate-100">
-            {filteredOrders.map(order => {
-              const approveBusy = approving?.id === order.id;
-              const rejectBusy = rejectMutation.isPending && rejectMutation.variables?.id === order.id;
-              const sendBackBusy = sendBackMutation.isPending && sendBackMutation.variables?.id === order.id;
-              const caterBusy = (caterMutation.isPending && caterMutation.variables?.id === order.id) ||
-                (releaseCaterMutation.isPending && releaseCaterMutation.variables?.id === order.id);
-              const isActing = actionTarget?.id === order.id;
-              const mc = order.management_catered;
-              const cateredByMe = Boolean(mc) && String(mc.by_id) === String(user?.id);
-              const cateredByOther = Boolean(mc) && !cateredByMe;
-              return (
-                <li
-                  key={order.id}
-                  className={`p-4 ${
-                    cateredByMe
-                      ? 'border-l-4 border-l-emerald-500 bg-emerald-50/20'
-                      : cateredByOther
-                        ? 'border-l-4 border-l-indigo-500 bg-indigo-50/30'
-                        : ''
-                  }`}
-                >
-                  <div className="flex justify-between items-start gap-4">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link to={`/orders/${order.id}`} className="text-sm font-mono font-semibold text-getmeds-blue hover:underline">
-                          {order.getmeds_order_id}
-                        </Link>
-                        <ManagementCaterBadge catered={mc} currentUserId={user?.id} />
-                      </div>
-                      <p className="text-sm text-ink-primary mt-0.5 font-medium truncate">{order.customer_name}</p>
-                      <p className="text-xs text-ink-secondary">
-                        {order.medrep_name}
-                        {order.customer_type && <> · <span className="capitalize">{order.customer_type}</span></>}
-                      </p>
-                      <OrderClassificationBadges order={order} />
-                      {order.resubmission && (
-                        <p className="mt-1.5 inline-flex flex-wrap items-center gap-1 rounded-md border border-getmeds-blue/30 bg-getmeds-blue/5 px-2 py-0.5 text-[11px] text-getmeds-blue-dark">
-                          <span className="font-bold uppercase tracking-wide">↩ Resubmitted</span>
-                          — sent back by {order.resubmission.by}
-                          {order.resubmission.reason ? <>: <span className="font-semibold">{order.resubmission.reason}</span></> : ''}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right shrink-0">
-                      <p className="text-sm font-bold text-ink-primary">₱{(order.total_amount || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}</p>
-                      <p className="text-xs text-ink-secondary font-medium mt-0.5">Waiting {waitingHours(order)}</p>
-                    </div>
+          <div>
+            {groupedSections.map((section) => (
+              <div key={section.key}>
+                {section.label && (
+                  <div className="px-4 py-2 bg-slate-100/80 border-y border-slate-200/80 flex items-center justify-between text-xs font-semibold text-slate-700">
+                    <span className="flex items-center gap-1.5">
+                      <CalendarDays className="w-3.5 h-3.5 text-slate-500" />
+                      {section.label}
+                    </span>
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {section.orders.length} order{section.orders.length === 1 ? '' : 's'}
+                    </span>
                   </div>
+                )}
 
-                  <div className="mt-3">
-                    {isActing ? (
-                      <div className={`rounded-md border p-3 space-y-2 ${actionTarget.mode === 'reject' ? 'border-state-error/40 bg-state-error-light' : 'border-getmeds-blue/40 bg-getmeds-blue/5'}`}>
-                        <label className={`block text-xs font-semibold ${actionTarget.mode === 'reject' ? 'text-red-900' : 'text-getmeds-blue-dark'}`}>
-                          {actionTarget.mode === 'reject' ? 'Why is this order being rejected?' : 'What does the MedRep need to fix?'}
-                        </label>
-                        <textarea
-                          autoFocus
-                          rows={2}
-                          value={actionReason}
-                          onChange={(e) => setActionReason(e.target.value)}
-                          placeholder={actionTarget.mode === 'reject'
-                            ? 'e.g. wrong customer selected — resubmit against the correct account'
-                            : 'e.g. wrong Division — please correct and resubmit'}
-                          className={`w-full text-sm rounded-md border px-2 py-1.5 focus:outline-none focus:ring-1 ${actionTarget.mode === 'reject' ? 'border-red-300 focus:ring-red-400' : 'border-getmeds-blue/40 focus:ring-getmeds-blue'}`}
-                        />
-                        <div className="flex gap-2">
-                          {actionTarget.mode === 'reject' ? (
-                            <button
-                              disabled={!actionReason.trim() || rejectBusy}
-                              onClick={() => rejectMutation.mutate({ id: order.id, reason: actionReason.trim() })}
-                              className="px-3 py-1.5 rounded-md bg-state-error text-white text-xs font-semibold disabled:opacity-50"
-                            >
-                              {rejectBusy ? 'Rejecting…' : 'Reject order'}
-                            </button>
-                          ) : (
-                            <button
-                              disabled={!actionReason.trim() || sendBackBusy}
-                              onClick={() => sendBackMutation.mutate({ id: order.id, reason: actionReason.trim() })}
-                              className="px-3 py-1.5 rounded-md bg-getmeds-blue text-white text-xs font-semibold disabled:opacity-50"
-                            >
-                              {sendBackBusy ? 'Sending back…' : 'Send back to MedRep'}
-                            </button>
-                          )}
-                          <button
-                            onClick={() => { setActionTarget(null); setActionReason(''); }}
-                            className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs text-ink-secondary"
-                          >
-                            Cancel
-                          </button>
+                {viewMode === 'compact' ? (
+                  <div className="divide-y divide-slate-100">
+                    {section.orders.map(({ order, queueIndex }) => {
+                      const isActing = actionTarget?.id === order.id;
+                      const mc = order.management_catered;
+                      const cateredByMe = Boolean(mc) && String(mc.by_id) === String(user?.id);
+                      const cateredByOther = Boolean(mc) && !cateredByMe;
+                      const isUpNext = upNextOrderId === order.id;
+                      const waitH = waitingHoursNum(order);
+                      return (
+                        <div
+                          key={order.id}
+                          className={`px-4 py-2.5 transition-colors hover:bg-slate-50/80 ${
+                            cateredByMe
+                              ? 'border-l-4 border-l-emerald-500 bg-emerald-50/20'
+                              : cateredByOther
+                                ? 'border-l-4 border-l-indigo-500 bg-indigo-50/25'
+                                : isUpNext
+                                  ? 'border-l-4 border-l-getmeds-blue bg-sky-50/30'
+                                  : ''
+                          }`}
+                        >
+                          <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-3">
+                            {/* Left: # + ID + Customer + Rep + Badges */}
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              <span
+                                className={`w-7 h-7 rounded-lg text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                                  isUpNext
+                                    ? 'bg-getmeds-blue text-white'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                                title={sortOrder === 'oldest' ? `FIFO queue position #${queueIndex}` : `Row #${queueIndex}`}
+                              >
+                                #{queueIndex}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Link
+                                    to={`/orders/${order.id}`}
+                                    className="text-xs font-mono font-bold text-getmeds-blue hover:underline shrink-0"
+                                  >
+                                    {order.getmeds_order_id}
+                                  </Link>
+                                  {isUpNext && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold uppercase tracking-wide">
+                                      Up next
+                                    </span>
+                                  )}
+                                  <span className="text-xs font-semibold text-ink-primary truncate">
+                                    {order.customer_name}
+                                  </span>
+                                  <span className="text-[11px] text-ink-secondary truncate">
+                                    · {order.medrep_name}
+                                  </span>
+                                  <ManagementCaterBadge catered={mc} currentUserId={user?.id} compact />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                  <OrderClassificationBadges order={order} compact />
+                                  {order.resubmission && (
+                                    <span className="inline-flex items-center rounded border border-getmeds-blue/30 bg-getmeds-blue/5 px-1.5 py-0.5 text-[10px] font-semibold text-getmeds-blue-dark">
+                                      ↩ Resubmitted
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Right: Amount + Wait + Compact Actions */}
+                            <div className="flex flex-wrap items-center gap-3 shrink-0 ml-auto">
+                              <div className="text-right min-w-[96px]">
+                                <p className="text-xs font-bold text-ink-primary">
+                                  ₱{(order.total_amount || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                                </p>
+                                <span
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-semibold mt-0.5 ${waitTone(waitH)}`}
+                                  title={`Submitted ${formatPHT(order.submitted_at || order.created_at, 'datetime')}`}
+                                >
+                                  <Clock className="w-2.5 h-2.5" />
+                                  {formatWaitLabel(waitH)}
+                                </span>
+                              </div>
+                              {!isActing && renderActionButtons(order, { compact: true })}
+                            </div>
+                          </div>
+
+                          {isActing && <div className="mt-2.5">{renderReasonBox(order)}</div>}
                         </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          disabled={approveBusy}
-                          onClick={() => setApproving({ id: order.id, ref: order.getmeds_order_id })}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-pharmacy-green text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          {approveBusy ? 'Syncing to Zoho…' : 'Approve — sync to Zoho'}
-                        </button>
-                        <button
-                          disabled={approveBusy}
-                          onClick={() => { setActionTarget({ id: order.id, mode: 'send-back' }); setActionReason(''); }}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-getmeds-blue/40 text-getmeds-blue-dark text-xs font-semibold hover:bg-getmeds-blue/10 disabled:opacity-50"
-                        >
-                          <Undo2 className="w-3.5 h-3.5" /> Send Back
-                        </button>
-                        <button
-                          disabled={approveBusy}
-                          onClick={() => { setActionTarget({ id: order.id, mode: 'reject' }); setActionReason(''); }}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-state-error/40 text-state-error text-xs font-semibold hover:bg-state-error-light disabled:opacity-50"
-                        >
-                          <XCircle className="w-3.5 h-3.5" /> Reject
-                        </button>
-                        {cateredByMe ? (
-                          <button
-                            type="button"
-                            disabled={caterBusy}
-                            onClick={() => releaseCaterMutation.mutate({ id: order.id })}
-                            className="ml-auto flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-ink-secondary text-xs font-semibold hover:bg-surface disabled:opacity-50"
-                            title="Release catering so another Management user can handle this order"
-                          >
-                            <UserMinus className="w-3.5 h-3.5" /> Release
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={caterBusy}
-                            onClick={() => caterMutation.mutate({ id: order.id })}
-                            className={`ml-auto flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold disabled:opacity-50 ${
-                              cateredByOther
-                                ? 'border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50'
-                                : 'border-slate-300 bg-white text-ink-primary hover:bg-surface'
-                            }`}
-                            title={cateredByOther ? `Take over Management handling from ${mc.by}` : 'Tag this order as catered by you'}
-                          >
-                            <UserCheck className="w-3.5 h-3.5" /> {cateredByOther ? `Take over from ${mc.by}` : 'Cater'}
-                          </button>
-                        )}
-                      </div>
-                    )}
+                      );
+                    })}
                   </div>
-                </li>
-              );
-            })}
-          </ul>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {section.orders.map(({ order, queueIndex }) => {
+                      const isActing = actionTarget?.id === order.id;
+                      const mc = order.management_catered;
+                      const cateredByMe = Boolean(mc) && String(mc.by_id) === String(user?.id);
+                      const cateredByOther = Boolean(mc) && !cateredByMe;
+                      const isUpNext = upNextOrderId === order.id;
+                      const waitH = waitingHoursNum(order);
+                      return (
+                        <li
+                          key={order.id}
+                          className={`p-4 transition-colors hover:bg-slate-50/60 ${
+                            cateredByMe
+                              ? 'border-l-4 border-l-emerald-500 bg-emerald-50/20'
+                              : cateredByOther
+                                ? 'border-l-4 border-l-indigo-500 bg-indigo-50/25'
+                                : isUpNext
+                                  ? 'border-l-4 border-l-getmeds-blue bg-sky-50/25'
+                                  : ''
+                          }`}
+                        >
+                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                            {/* Left: Queue # + Identity + Tags */}
+                            <div className="flex items-start gap-3 min-w-0 flex-1">
+                              <span
+                                className={`mt-0.5 w-8 h-8 rounded-xl text-xs font-bold flex items-center justify-center shrink-0 ${
+                                  isUpNext
+                                    ? 'bg-getmeds-blue text-white shadow-2xs'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                                title={sortOrder === 'oldest' ? `FIFO queue position #${queueIndex}` : `Row #${queueIndex}`}
+                              >
+                                #{queueIndex}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <Link
+                                    to={`/orders/${order.id}`}
+                                    className="text-sm font-mono font-bold text-getmeds-blue hover:underline"
+                                  >
+                                    {order.getmeds_order_id}
+                                  </Link>
+                                  {isUpNext && (
+                                    <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 text-[10px] font-bold uppercase tracking-wide">
+                                      Up next · Earliest
+                                    </span>
+                                  )}
+                                  <ManagementCaterBadge catered={mc} currentUserId={user?.id} />
+                                </div>
+                                <p className="text-sm text-ink-primary mt-0.5 font-semibold truncate">
+                                  {order.customer_name}
+                                </p>
+                                <p className="text-xs text-ink-secondary">
+                                  {order.medrep_name}
+                                  {order.customer_type && (
+                                    <>
+                                      {' '}
+                                      · <span className="capitalize">{order.customer_type}</span>
+                                    </>
+                                  )}
+                                  <span className="text-slate-300"> · </span>
+                                  <span>Submitted {formatPHT(order.submitted_at || order.created_at, 'timeline')}</span>
+                                </p>
+                                <OrderClassificationBadges order={order} />
+                                {order.resubmission && (
+                                  <p className="mt-1.5 inline-flex flex-wrap items-center gap-1 rounded-md border border-getmeds-blue/30 bg-getmeds-blue/5 px-2 py-0.5 text-[11px] text-getmeds-blue-dark">
+                                    <span className="font-bold uppercase tracking-wide">↩ Resubmitted</span>
+                                    — sent back by {order.resubmission.by}
+                                    {order.resubmission.reason ? (
+                                      <>
+                                        : <span className="font-semibold">{order.resubmission.reason}</span>
+                                      </>
+                                    ) : (
+                                      ''
+                                    )}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Right: Amount + Wait Pill + Actions (eliminates dead space) */}
+                            <div className="flex flex-col lg:items-end justify-between gap-2.5 shrink-0">
+                              <div className="flex items-center lg:justify-end gap-2.5">
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold ${waitTone(waitH)}`}
+                                >
+                                  <Clock className="w-3 h-3" />
+                                  Waiting {formatWaitLabel(waitH)}
+                                </span>
+                                <p className="text-sm font-bold text-ink-primary">
+                                  ₱{(order.total_amount || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}
+                                </p>
+                              </div>
+                              {!isActing && renderActionButtons(order)}
+                            </div>
+                          </div>
+
+                          {isActing && <div className="mt-3">{renderReasonBox(order)}</div>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
         )}
       </div>
 
       <div className="flex items-start gap-2 text-xs text-ink-secondary bg-surface border border-slate-200 rounded-lg p-3">
         <ExternalLink className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-        <p>Approving here creates the Sales Order in Zoho — the same thing that used to happen the instant a
+        <p>
+          Approving here creates the Sales Order in Zoho — the same thing that used to happen the instant a
           MedRep clicked Submit. Send Back returns the order to the MedRep as a draft with your reason attached
           so it can be fixed and resubmitted. Rejecting puts the order on hold with your reason attached instead
-          — either way, nothing is ever sent to Zoho until Approve is clicked.</p>
+          — either way, nothing is ever sent to Zoho until Approve is clicked.
+        </p>
       </div>
 
       {approving && (

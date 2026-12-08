@@ -458,7 +458,13 @@ exports.getAllOrders = async (req, res, next) => {
          ORDER BY m.id DESC LIMIT 1
       ) mc ON TRUE
       ${whereClause}
-      ORDER BY o.created_at DESC, o.id DESC
+      ORDER BY ${
+        req.query.sort === 'oldest'
+          ? 'COALESCE(o.submitted_at, o.created_at) ASC, o.id ASC'
+          : req.query.sort === 'highest'
+            ? 'o.total_amount DESC NULLS LAST, o.created_at DESC, o.id DESC'
+            : 'o.created_at DESC, o.id DESC'
+      }
       LIMIT ? OFFSET ?
     `).all(...params, limit, offset);
 
