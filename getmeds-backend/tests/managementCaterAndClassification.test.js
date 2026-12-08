@@ -199,4 +199,40 @@ describe('Management catering and order type classification', () => {
     expect(doc.classification.entity_keys).toEqual(['GPI']);
     expect(doc.management_catered).toBeNull();
   });
+
+  test('setQueueLane validates lane and logs shared MANAGEMENT_QUEUE_LANE event', async () => {
+    const badRes = mockRes();
+    await mgmt.setQueueLane(
+      { params: { id: 101 }, body: { lane: 'invalid_lane' }, user: { id: 10, name: 'Zildjian', role: 'management' } },
+      badRes,
+      jest.fn()
+    );
+    expect(badRes.statusCode).toBe(400);
+
+    db.prepare.mockImplementation((sql) => {
+      if (sql.includes('FROM orders WHERE id')) {
+        return { get: jest.fn().mockResolvedValue({ id: 101, getmeds_order_id: 'GM-20261209-0001', status: 'pending_management_approval' }) };
+      }
+      return { get: jest.fn().mockResolvedValue(null) };
+    });
+
+    const okRes = mockRes();
+    await mgmt.setQueueLane(
+      { params: { id: 101 }, body: { lane: 'later' }, user: { id: 10, name: 'Zildjian Bermas', role: 'management' } },
+      okRes,
+      jest.fn()
+    );
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.body.data.management_lane).toEqual(expect.objectContaining({
+      lane: 'later',
+      by: 'Zildjian Bermas',
+      by_id: 10,
+    }));
+    expect(logEvent).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'MANAGEMENT_QUEUE_LANE',
+      oldStatus: 'pending_management_approval',
+      newStatus: 'pending_management_approval',
+      metadata: { lane: 'later' },
+    }));
+  });
 });

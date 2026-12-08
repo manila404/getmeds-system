@@ -20,5 +20,7 @@ router.get('/alerts', requireRole('management', 'admin'), c.getManagementAlerts)
 // Dec 3, 2026: Management catering tag (who in Management is handling this order).
 router.post('/orders/:id/cater', requireRole('management', 'admin'), c.caterOrder);
 router.post('/orders/:id/cater/release', requireRole('management', 'admin'), c.releaseCaterOrder);
+// Dec 9, 2026: Shared Approval Queue Kanban lane (queued | later | held_returned).
+router.post('/orders/:id/lane', requireRole('management', 'admin'), c.setQueueLane);
 
 module.exports = router;

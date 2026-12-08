@@ -15,6 +15,7 @@ import {
   Search,
   LayoutList,
   Rows3,
+  Columns3,
   ArrowUpDown,
   CalendarDays,
   Flame,
@@ -23,6 +24,7 @@ import {
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import ApproveOrderModal from '../../components/orders/ApproveOrderModal';
+import ApprovalKanbanBoard from '../../components/management/ApprovalKanbanBoard';
 import {
   OrderClassificationBadges,
   ManagementCaterBadge,
@@ -61,7 +63,7 @@ function loadPrefs() {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
     return {
       sortOrder: SORT_OPTIONS.some((s) => s.key === raw.sortOrder) ? raw.sortOrder : 'oldest',
-      viewMode: raw.viewMode === 'compact' ? 'compact' : 'cards',
+      viewMode: ['cards', 'compact', 'kanban'].includes(raw.viewMode) ? raw.viewMode : 'cards',
       groupByDate: typeof raw.groupByDate === 'boolean' ? raw.groupByDate : true,
     };
   } catch {
@@ -158,6 +160,34 @@ const ApprovalQueuePage = () => {
   });
   const orders = data?.data?.orders || [];
 
+  // Reuse management alerts cache to surface currently On-Hold orders inside the Kanban 'Held / Returned' column.
+  const { data: mgmtAlertsData } = useQuery({
+    queryKey: ['management', 'alerts', user?.id],
+    queryFn: async () => (await client.get('/api/management/alerts')).data.data,
+    enabled: viewMode === 'kanban' && Boolean(user?.id),
+    staleTime: 15000,
+  });
+
+  const activeHolds = useMemo(() => {
+    const raw = (mgmtAlertsData?.items || []).filter((it) => it.kind === 'on_hold');
+    const q = searchQuery.trim().toLowerCase();
+    return raw.filter((it) => {
+      const mc = it.management_catered;
+      const isMe = Boolean(mc) && String(mc.by_id) === String(user?.id);
+      if (caterFilter === 'mine' && !isMe) return false;
+      if (caterFilter === 'open' && mc) return false;
+      if (caterFilter === 'others' && (!mc || isMe)) return false;
+      if (q) {
+        const hay = [it.getmeds_order_id, it.customer_name, it.medrep_name, it.reason, it.badge_label]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [mgmtAlertsData, caterFilter, searchQuery, user?.id]);
+
   // { id, mode: 'reject' | 'send-back' } | null — one reason box at a time.
   const [actionTarget, setActionTarget] = useState(null);
   const [actionReason, setActionReason] = useState('');
@@ -213,6 +243,38 @@ const ApprovalQueuePage = () => {
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not release this order'),
+  });
+
+  const moveLaneMutation = useMutation({
+    mutationFn: ({ id, lane }) => client.post(`/api/management/orders/${id}/lane`, { lane }).then((r) => r.data),
+    onMutate: async ({ id, lane }) => {
+      const qk = ['management-approval-queue', sortOrder];
+      await qc.cancelQueries({ queryKey: qk });
+      const prev = qc.getQueryData(qk);
+      const optimisticAt = new Date().toISOString();
+      qc.setQueryData(qk, (old) => {
+        if (!old?.data?.orders) return old;
+        return {
+          ...old,
+          data: {
+            ...old.data,
+            orders: old.data.orders.map((o) =>
+              o.id === id
+                ? { ...o, management_lane: { lane, by: user?.name || 'You', by_id: user?.id, at: optimisticAt } }
+                : o
+            ),
+          },
+        };
+      });
+      return { prev, qk };
+    },
+    onError: (err, _vars, ctx) => {
+      if (ctx?.prev) qc.setQueryData(ctx.qk, ctx.prev);
+      toast.error(err.response?.data?.error?.message || 'Could not move order');
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
+    },
   });
 
   const kindCounts = useMemo(() => {
@@ -610,7 +672,7 @@ const ApprovalQueuePage = () => {
               </div>
 
               {/* Group by Date Toggle */}
-              {sortOrder !== 'highest' && (
+              {sortOrder !== 'highest' && viewMode !== 'kanban' && (
                 <button
                   type="button"
                   onClick={() => updatePref({ groupByDate: !groupByDate })}
@@ -645,6 +707,15 @@ const ApprovalQueuePage = () => {
                   }`}
                 >
                   <Rows3 className="w-3.5 h-3.5" /> Compact
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updatePref({ viewMode: 'kanban' })}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    viewMode === 'kanban' ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:text-ink-primary'
+                  }`}
+                >
+                  <Columns3 className="w-3.5 h-3.5" /> Kanban
                 </button>
               </div>
             </div>
@@ -706,6 +777,22 @@ const ApprovalQueuePage = () => {
           <div className="flex justify-center py-12">
             <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-getmeds-blue" />
           </div>
+        ) : viewMode === 'kanban' ? (
+          <ApprovalKanbanBoard
+            orders={filteredOrders}
+            activeHolds={activeHolds}
+            userId={user?.id}
+            sortOrder={sortOrder}
+            upNextOrderId={upNextOrderId}
+            actionTarget={actionTarget}
+            waitingHoursNum={waitingHoursNum}
+            formatWaitLabel={formatWaitLabel}
+            waitTone={waitTone}
+            renderActionButtons={renderActionButtons}
+            renderReasonBox={renderReasonBox}
+            onMoveLane={(order, lane) => moveLaneMutation.mutate({ id: order.id, lane })}
+            movingOrderId={moveLaneMutation.isPending ? moveLaneMutation.variables?.id : null}
+          />
         ) : filteredOrders.length === 0 ? (
           <div className="text-center py-12 text-ink-secondary">
             <CheckCircle className="w-10 h-10 mx-auto mb-2 text-pharmacy-green" />

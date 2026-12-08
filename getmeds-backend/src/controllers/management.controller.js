@@ -421,6 +421,8 @@ exports.getAllOrders = async (req, res, next) => {
              sb.sent_back_by, sb.sent_back_at, sb.sent_back_meta,
              -- Dec 3, 2026: which Management user is currently catering this order.
              mc.mgmt_cater_event, mc.mgmt_cater_by_id, mc.mgmt_cater_by, mc.mgmt_cater_at,
+             -- Dec 9, 2026: shared Approval Queue Kanban lane (queued | later | held_returned).
+             ml.mgmt_lane_by_id, ml.mgmt_lane_by, ml.mgmt_lane_at, ml.mgmt_lane_meta,
              -- Sep 10, 2026: the OWNER'S ROLE, so the table can tell "assigned
              -- to a rep" from "still sitting with the admin who ran the
              -- import". Both look like a name in medrep_name; only the role
@@ -457,6 +459,13 @@ exports.getAllOrders = async (req, res, next) => {
          WHERE m.order_id = o.id AND m.event_type IN ('MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED')
          ORDER BY m.id DESC LIMIT 1
       ) mc ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT l.actor_id AS mgmt_lane_by_id, l.actor_name AS mgmt_lane_by,
+               l.created_at AS mgmt_lane_at, l.metadata AS mgmt_lane_meta
+          FROM order_events l
+         WHERE l.order_id = o.id AND l.event_type = 'MANAGEMENT_QUEUE_LANE'
+         ORDER BY l.id DESC LIMIT 1
+      ) ml ON TRUE
       ${whereClause}
       ORDER BY ${
         req.query.sort === 'oldest'
@@ -497,6 +506,7 @@ exports.getAllOrders = async (req, res, next) => {
     const orders = rows.map(({
       sent_back_by: by, sent_back_at: at, sent_back_meta: meta,
       mgmt_cater_event: mcEv, mgmt_cater_by_id: mcById, mgmt_cater_by: mcBy, mgmt_cater_at: mcAt,
+      mgmt_lane_by_id: mlById, mgmt_lane_by: mlBy, mgmt_lane_at: mlAt, mgmt_lane_meta: mlMeta,
       ...o
     }) => {
       let reason = null;
@@ -504,6 +514,12 @@ exports.getAllOrders = async (req, res, next) => {
         reason = JSON.parse(meta || '{}').reason || null;
       } catch {
         reason = null;
+      }
+      let laneValue = null;
+      try {
+        laneValue = JSON.parse(mlMeta || '{}').lane || null;
+      } catch {
+        laneValue = null;
       }
       const classification = classifyOrder({
         order: o,
@@ -515,6 +531,7 @@ exports.getAllOrders = async (req, res, next) => {
         ...o,
         resubmission: o.status === 'pending_management_approval' && by ? { by, at, reason } : null,
         management_catered: mcEv === 'MANAGEMENT_CATERED' ? { by: mcBy, by_id: mcById, at: mcAt } : null,
+        management_lane: laneValue ? { lane: laneValue, by: mlBy, by_id: mlById, at: mlAt } : null,
         classification
       };
     });
@@ -639,6 +656,56 @@ exports.releaseCaterOrder = async (req, res, next) => {
     res.json({
       success: true,
       data: { id: order.id, management_catered: null, message: `${order.getmeds_order_id}: released for any Management user.` }
+    });
+  } catch (err) { next(err); }
+};
+
+const QUEUE_LANE_LABELS = {
+  queued: 'Queued',
+  later: 'Can Be Done Later',
+  held_returned: 'Held / Returned',
+};
+
+/**
+ * Dec 9, 2026: POST /api/management/orders/:id/lane { lane }
+ * Shared Management Kanban triage lane (visual organization only — does not
+ * change order status or notify MedReps). Stored as a MANAGEMENT_QUEUE_LANE
+ * event so no DB migration is required and all managers see the same columns.
+ */
+exports.setQueueLane = async (req, res, next) => {
+  try {
+    const lane = String(req.body?.lane || '').trim().toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(QUEUE_LANE_LABELS, lane)) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_LANE', message: 'Lane must be one of: queued, later, held_returned.' }
+      });
+    }
+
+    const order = await db.prepare('SELECT id, getmeds_order_id, status FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+
+    const actor = await resolveActor(req.user, 'management');
+    const now = new Date().toISOString();
+    await logEvent({
+      orderId: order.id,
+      eventType: 'MANAGEMENT_QUEUE_LANE',
+      oldStatus: order.status,
+      newStatus: order.status,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      notes: `Moved to "${QUEUE_LANE_LABELS[lane]}" column on Approval Queue board.`,
+      metadata: { lane }
+    });
+
+    res.json({
+      success: true,
+      data: {
+        id: order.id,
+        management_lane: { lane, by: actor.name, by_id: actor.id, at: now },
+        message: `${order.getmeds_order_id} moved to ${QUEUE_LANE_LABELS[lane]}.`
+      }
     });
   } catch (err) { next(err); }
 };
