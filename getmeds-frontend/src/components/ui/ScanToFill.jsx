@@ -6,7 +6,7 @@ import client from '../../api/client';
 
 /**
  * Scan to fill (Dec 9, 2026): one button for any form. The person picks a photo, screenshot or PDF
- * (on a phone: the camera); it is read by the shared Bishnoi OCR service through our backend
+ * (on a phone: the camera); it is read by the shared Bishnoi Lens through our backend
  * (/api/ocr), and `onFields(fields, file)` fills the form. Everything stays editable; fields read
  * with low confidence are named so the person checks them. Hidden when scanning is not set up.
  *

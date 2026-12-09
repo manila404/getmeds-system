@@ -169,7 +169,7 @@ app.use('/api/kpi-scorecard', require('./routes/kpiScorecard.routes'));
 // GETMEDS_MARKETING_ACTIVITIES=true. The approval link is mounted WITHOUT requireAuth: its one-time
 // token is the credential (routes/maApprovals.routes.js).
 app.use('/api/marketing', require('./routes/marketing.routes'));
-// Dec 9, 2026: scan to fill (the shared Bishnoi OCR service).
+// Dec 9, 2026: scan to fill (the shared Bishnoi Lens).
 app.use('/api/ocr', require('./routes/ocr.routes'));
 app.use('/api/ma-approvals', require('./routes/maApprovals.routes'));
 

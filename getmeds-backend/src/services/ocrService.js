@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * Scan to fill (Dec 9, 2026): Getmeds' side of the shared Bishnoi OCR service
- * (separate repo: bishnoi-ocr-service). A person picks a receipt, deposit slip, ID, PO or
+ * Scan to fill (Dec 9, 2026): Getmeds' side of the shared Bishnoi Lens
+ * (separate repo: bishnoi-lens). A person picks a receipt, deposit slip, ID, PO or
  * prescription on a form; it goes from here, with Getmeds' company key, to the OCR service; the
  * fields that come back fill the form, and the person checks and edits them.
  *
- *   OCR_URL   e.g. http://bishnoi-ocr:8080 (internal Docker network; never public)
+ *   OCR_URL   e.g. http://bishnoi-lens:8080 (internal Docker network; never public)
  *   OCR_KEY   Getmeds' company key on the OCR service
  * Without both, scanning is simply off (the buttons don't show).
  *
