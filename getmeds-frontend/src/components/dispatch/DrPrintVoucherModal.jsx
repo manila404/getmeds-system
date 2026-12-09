@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import toast from 'react-hot-toast';
-import { Printer, X } from 'lucide-react';
+import { Printer, X, FileText, FileDown, Loader2 } from 'lucide-react';
 import client from '../../api/client';
 
 const esc = (v) =>
@@ -105,8 +105,28 @@ export function buildDrPrintableHtml(drData) {
 }
 
 const DrPrintVoucherModal = ({ drData, onClose, onPrinted, sideBySide = false }) => {
+  const [downloadingFormat, setDownloadingFormat] = useState(null); // 'pdf' | 'docx' | null
   if (!drData?.receipt) return null;
   const { receipt, entity_profile: profile, pages = [[]], signatory } = drData;
+
+  const handleDownload = async (format) => {
+    if (downloadingFormat) return;
+    setDownloadingFormat(format);
+    try {
+      const { downloadDrPdf, downloadDrDocx } = await import('../../utils/drExport');
+      if (format === 'pdf') {
+        await downloadDrPdf(drData);
+        toast.success(`Downloaded DR #${receipt.dr_number} as PDF.`);
+      } else {
+        await downloadDrDocx(drData);
+        toast.success(`Downloaded DR #${receipt.dr_number} as Word (.docx).`);
+      }
+    } catch (err) {
+      toast.error(err?.message || `Could not download DR as ${format.toUpperCase()}.`);
+    } finally {
+      setDownloadingFormat(null);
+    }
+  };
 
   const handlePrint = async () => {
     try {
@@ -145,7 +165,27 @@ const DrPrintVoucherModal = ({ drData, onClose, onPrinted, sideBySide = false })
               {receipt.printed_by_name ? ` · Last printed by ${receipt.printed_by_name}` : ''}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => handleDownload('pdf')}
+              disabled={Boolean(downloadingFormat)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-rose-300 bg-rose-50 text-rose-800 text-xs font-semibold hover:bg-rose-100 disabled:opacity-50"
+              title="Download Delivery Receipt as a PDF file"
+            >
+              {downloadingFormat === 'pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
+              Download PDF
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDownload('docx')}
+              disabled={Boolean(downloadingFormat)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-indigo-300 bg-indigo-50 text-indigo-800 text-xs font-semibold hover:bg-indigo-100 disabled:opacity-50"
+              title="Download Delivery Receipt as an editable Word (.docx) document"
+            >
+              {downloadingFormat === 'docx' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+              Download Word
+            </button>
             <button
               type="button"
               onClick={handlePrint}

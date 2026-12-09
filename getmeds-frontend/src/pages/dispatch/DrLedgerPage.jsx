@@ -475,7 +475,7 @@ const DrLedgerPage = () => {
                   <td className="px-3 py-2 text-right whitespace-nowrap">
                     {r.display_dr_no && (
                       <div className="inline-flex gap-1.5">
-                        <button type="button" onClick={() => openPrint(r.dr_id)} className="px-2 py-1 border border-slate-300 rounded bg-white hover:bg-surface" title="Print DR">
+                        <button type="button" onClick={() => openPrint(r.dr_id)} className="px-2 py-1 border border-slate-300 rounded bg-white hover:bg-surface" title="Print or Download DR (PDF / Word)">
                           <Printer className="w-3.5 h-3.5" />
                         </button>
                         <button
