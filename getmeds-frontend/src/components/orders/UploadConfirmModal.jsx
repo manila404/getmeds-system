@@ -22,7 +22,7 @@ const prettySize = (bytes) => {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 };
 
-const UploadConfirmModal = ({ files, title, asLabel, note, onCancel, onConfirm, confirming }) => (
+const UploadConfirmModal = ({ files, title, asLabel, note, extra = null, onCancel, onConfirm, confirming }) => (
   <Modal isOpen onClose={onCancel} title={title || 'Upload this file?'}>
     <div className="space-y-3">
       <div className="space-y-1.5">
@@ -40,6 +40,9 @@ const UploadConfirmModal = ({ files, title, asLabel, note, onCancel, onConfirm, 
           Attaching as <span className="font-semibold text-ink-primary">{asLabel}</span>.
         </p>
       )}
+
+      {/* Dec 9, 2026: e.g. what a proof of payment says (ProofReading). */}
+      {extra}
 
       {note && (
         <p className="flex items-start gap-2 text-[12px] text-amber-950 bg-state-warning-light border border-state-warning/30 rounded px-2.5 py-2">

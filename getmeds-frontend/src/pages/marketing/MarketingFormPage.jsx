@@ -12,6 +12,7 @@ import client from '../../api/client';
 import { peso, errText, checkFiles, uploadMaFile } from './maShared';
 import RomiPanel, { TargetRow } from './RomiPanel';
 import TargetClients, { useCommitmentDate } from './TargetClients';
+import ScanToFill, { val } from '../../components/ui/ScanToFill';
 
 /**
  * New Marketing Activity (Dec 3, 2026): the MKTG request form. Same questions as the old Google Form
@@ -508,6 +509,15 @@ const MarketingFormPage = () => {
         {isSponsorship && (
           <DocPicker className="mt-4" title="Acknowledgement letter" required icon={FileSignature} files={acks} setFiles={setAcks} existing={existingAcks}
             hint="Required for a sponsorship: the sponsored party's letter acknowledging it. The receipt follows after payment." />
+        )}
+        {/* Dec 9, 2026: scan the receipt: the amount fills a blank fund, and the receipt is attached. */}
+        {isReimbursement && !reviewing && (
+          <ScanToFill className="mt-4" profile="receipt" label="Scan the receipt" hint="The official receipt being reimbursed"
+            onFields={(fl, file) => {
+              const amt = val(fl, 'total_amount');
+              if (amt && !f.total_requested) { setFundAuto(false); setF((s) => ({ ...s, total_requested: amt })); }
+              setReceipts((r) => [...r, file].slice(0, 10));
+            }} />
         )}
         {isReimbursement && (
           <DocPicker className="mt-4" title="Receipt" required icon={ReceiptText} files={receipts} setFiles={setReceipts} existing={existingReceipts}

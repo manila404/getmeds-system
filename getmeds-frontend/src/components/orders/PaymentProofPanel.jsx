@@ -10,6 +10,7 @@ import { usePasteImage } from '../../hooks/usePasteImage';
 import { formatPHT } from '../../utils/dateUtils';
 import { ATTACHMENT_TYPES, attachmentLabel } from '../../constants/attachmentTypes';
 import UploadConfirmModal from './UploadConfirmModal';
+import ProofReading from './ProofReading';
 
 /**
  * Attachments for one order: proof of payment, and everything else.
@@ -740,6 +741,7 @@ const PaymentProofPanel = ({ orderId, order }) => {
           files={[pending.file]}
           title="Attach this file?"
           asLabel={attachmentLabel(pending.fileType)}
+          extra={pending.fileType === 'payment_proof' ? <ProofReading file={pending.file} orderTotal={order?.total_amount ?? null} /> : null}
           note={
             pending.fileType === 'payment_proof'
               ? order?.status === 'on_hold'

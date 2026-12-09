@@ -43,6 +43,7 @@ import { useStockAnnouncements, StockAnnouncementLine } from '../stock/StockAnno
 import StockWarningModal from './StockWarningModal';
 import { usePasteImage } from '../../hooks/usePasteImage';
 import { TAX_OPTIONS, getTaxOption, inferTaxOption, lineTaxLabel, computeLineAmounts } from '../../utils/orderLines';
+import ScanToFill from '../ui/ScanToFill';
 
 // Aug 30, 2026: "Create New Order" form redesign. Replaces the old
 // paper/spreadsheet-styled "Order Intake Details" block (label-left rows,
@@ -1052,9 +1053,33 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
     // Nov 14, 2026 (Aaron): the same medicine picked again is a NEW line, not +1 on the first.
     // That is how a 2+1 or a special deal is entered: Sugamaget 2 at ₱300, then Sugamaget 1 at ₱0.
     const alreadyIn = items.some(i => String(i.productId) === String(product.id));
-    setItems([
-      ...items,
-      {
+    setItems([...items, newItemRow(product)]);
+    toast.success(alreadyIn
+      ? `Added ${product.name} again, on a new line (set its quantity and price)`
+      : `Added ${product.name} to order`);
+  };
+
+  // Dec 9, 2026: scan a purchase order or prescription. Lines matched to a product are added with
+  // their quantity (all editable); the rest are listed to pick by hand.
+  const [scanLeftovers, setScanLeftovers] = useState([]);
+  const addScannedItems = (fields) => {
+    const lines = (fields.items && Array.isArray(fields.items.value)) ? fields.items.value : [];
+    const byId = new Map(products.map((p) => [String(p.id), p]));
+    const rows = [];
+    const left = [];
+    for (const l of lines) {
+      const prod = l.product && byId.get(String(l.product.product_id));
+      if (prod) rows.push({ ...newItemRow(prod), quantity: Math.max(1, Number(l.qty) || 1) });
+      else left.push(l);
+    }
+    if (rows.length) setItems((cur) => [...cur, ...rows]);
+    setScanLeftovers(left);
+    if (rows.length) toast.success(`Added ${rows.length} item${rows.length === 1 ? '' : 's'} from the scan. Check the quantities and prices.`);
+  };
+
+  // Nov 14, 2026 (Aaron): one product line as the order needs it (used by search and by scan).
+  function newItemRow(product) {
+    return {
         productId: product.id,
         name: product.name,
         sku: product.sku,
@@ -1082,12 +1107,8 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
         // every item's default. Set to the other entity to split this
         // order into two Zoho Sales Orders — see the column below.
         invoicingFrom: ''
-      }
-    ]);
-    toast.success(alreadyIn
-      ? `Added ${product.name} again, on a new line (set its quantity and price)`
-      : `Added ${product.name} to order`);
-  };
+    };
+  }
 
   // Generic per-line field updater — used by Quantity, Rate, Discount, and
   // Tax so all four share the exact same update/validation path.
@@ -2457,6 +2478,17 @@ const OrderForm = ({ orderForMode = null, onChangeOrderOwner, onCancel, onSucces
                 onSelect={handleProductSelect}
                 placeholder="Type to search medicine name, SKU, or category (e.g. Paracetamol, Amoxicillin)..."
               />
+              {/* Dec 9, 2026: or scan a PO / prescription to add its lines. */}
+              <div className="mt-2 flex flex-wrap items-start gap-3">
+                <ScanToFill profile="order" label="Scan PO / prescription" hint="A purchase order or prescription" onFields={addScannedItems} />
+                {scanLeftovers.length > 0 && (
+                  <div className="text-[11px] text-amber-900 rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5">
+                    <p className="font-semibold">Not matched to a product; search and add these:</p>
+                    <ul className="list-disc ml-4">{scanLeftovers.map((l, i) => <li key={i}>{l.qty} × {l.description}</li>)}</ul>
+                    <button type="button" className="underline" onClick={() => setScanLeftovers([])}>Done</button>
+                  </div>
+                )}
+              </div>
               <p className="text-[11px] text-ink-secondary mt-1.5">
                 Click any product in the floating dropdown to add it to the requisition table below.
               </p>

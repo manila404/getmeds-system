@@ -5,6 +5,7 @@ import { X, Building2, MapPin, FileText, Loader2, AlertTriangle, UserCheck, Chec
 import client from '../../api/client';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../ui/DraftBanner';
+import ScanToFill, { val } from '../ui/ScanToFill';
 
 // Sep 18, 2026: how a fuzzy match earned its place on screen — mirrors
 // PendingCustomersPage.jsx's MATCH_LABEL for the same reasons, so a rep who
@@ -226,6 +227,33 @@ const NewCustomerModal = ({ initialName = '', onClose, onCreated }) => {
   const [outcome, setOutcome] = useState(null);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));
+
+  /**
+   * Dec 9, 2026: scan an ID, business permit, BIR form or prescription. Fills only what is still
+   * empty (never overwrites what was typed); a person's name is split into first / last name for a
+   * patient or doctor. Customers already in Getmeds with that name or TIN are shown to pick instead.
+   */
+  const [scanMatches, setScanMatches] = useState([]);
+  const fillFromScan = (fl) => {
+    const name = String(val(fl, 'name') || '').trim();
+    setForm((f) => {
+      const next = { ...f };
+      const empty = (k) => !String(next[k] || '').trim();
+      if (name) {
+        if (['patient', 'doctor'].includes(f.category)) {
+          const parts = name.replace(/^dr\.?\s+/i, '').split(/\s+/);
+          if (empty('first_name') && parts.length > 1) next.first_name = parts.slice(0, -1).join(' ');
+          if (empty('last_name')) next.last_name = parts[parts.length - 1];
+        } else if (empty('display_name')) next.display_name = name;
+      }
+      if (empty('tin') && val(fl, 'tin')) next.tin = val(fl, 'tin');
+      if (empty('email') && val(fl, 'email')) next.email = val(fl, 'email');
+      if (empty('phone') && val(fl, 'phone')) next.phone = val(fl, 'phone');
+      if (val(fl, 'address') && !String(f.billing_address.address || '').trim()) next.billing_address = { ...f.billing_address, address: val(fl, 'address') };
+      return next;
+    });
+    setScanMatches(val(fl, 'existing_customers') || []);
+  };
 
   // Dec 4, 2026: unfinished entries kept in this browser for a few hours (hooks/useFormDraft.js).
   // The name fills below only derive fields from other fields, so restoring the whole form is stable.
@@ -502,6 +530,17 @@ const NewCustomerModal = ({ initialName = '', onClose, onCreated }) => {
         </div>
 
         {!outcome && <DraftBanner draft={customerDraft} className="mx-5 mt-4" />}
+        {!outcome && (
+          <div className="mx-5 mt-4 space-y-2">
+            <ScanToFill profile="customer" label="Scan ID / permit / Rx" hint="An ID, business permit, BIR form or prescription" onFields={fillFromScan} />
+            {scanMatches.length > 0 && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+                <p className="font-semibold">Already in Getmeds? Pick them from the search instead of adding a duplicate:</p>
+                <ul className="list-disc ml-4">{scanMatches.map((c) => <li key={c.id}>{c.name}{c.category ? ` (${c.category})` : ''}{c.address ? ` · ${c.address}` : ''}</li>)}</ul>
+              </div>
+            )}
+          </div>
+        )}
 
         {blocked && (
           <div className="mx-5 mt-4 rounded-lg border border-state-error/40 bg-red-50 px-4 py-3">

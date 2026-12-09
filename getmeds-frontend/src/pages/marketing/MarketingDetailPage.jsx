@@ -9,6 +9,7 @@ import RoiCheck from './RoiCheck';
 import DecisionControls from './DecisionControls';
 import IconAction from '../../components/ui/IconAction';
 import ConfirmDialog from '../../components/ui/ConfirmDialog';
+import ScanToFill, { val } from '../../components/ui/ScanToFill';
 import { STATUS, STEP_STATUS, peso, fmtDate, fmtDateTime, errText, checkFiles, uploadMaFile, printMaForm, REQUEST_TYPE_LABEL, useMarketingLive } from './maShared';
 import RomiPanel from './RomiPanel';
 import TargetClients, { TargetProgress, TargetWarnings, useCommitmentDate } from './TargetClients';
@@ -630,6 +631,20 @@ const MarketingDetailPage = () => {
                     )}
                   </div>
                   {can.submit_liquidation && <DraftBanner draft={liqDraft} />}
+                  {/* Dec 9, 2026: scan each receipt: its total is added to the amount spent, it is noted in the
+                      remarks, and the receipt itself is attached. Everything stays editable. */}
+                  {can.submit_liquidation && can.add_liquidation_files && (
+                    <ScanToFill profile="receipt" label="Scan a receipt" hint="An official receipt or invoice"
+                      onFields={async (f, file) => {
+                        const amt = Number(val(f, 'total_amount')) || 0;
+                        const note = [val(f, 'vendor'), val(f, 'receipt_number') && `OR ${val(f, 'receipt_number')}`, val(f, 'date'), amt ? peso(amt) : ''].filter(Boolean).join(' · ');
+                        setLiq((s) => ({
+                          amount_spent: amt ? String(Math.round(((Number(s.amount_spent) || 0) + amt) * 100) / 100) : s.amount_spent,
+                          remarks: note ? [s.remarks, note].filter(Boolean).join('; ').slice(0, 2000) : s.remarks
+                        }));
+                        try { await uploadMaFile(ma.id, 'liquidation', file); refresh(); } catch (err) { toast.error(errText(err, `Could not attach ${file.name}.`)); }
+                      }} />
+                  )}
                   {can.submit_liquidation && (
                     <form className="grid sm:grid-cols-3 gap-3 items-end rounded-lg border border-slate-200 p-4" onSubmit={(e) => { e.preventDefault(); fileLiq.mutate({ amount_spent: Number(liq.amount_spent), remarks: liq.remarks }); }}>
                       <label className="text-xs font-semibold">Amount actually spent (₱)

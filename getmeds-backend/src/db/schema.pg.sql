@@ -1638,6 +1638,17 @@ CREATE TABLE IF NOT EXISTS ma_target_docs (
 CREATE INDEX IF NOT EXISTS idx_ma_target_docs_ma ON ma_target_docs(ma_id, customer_id);
 -- Dec 7, 2026: how many months after the activity's end date a tagged client's commitment date
 -- falls, per Department ('*' = every other Department). Default 3 when nothing is set.
+-- Dec 9, 2026: scans sent to the shared OCR service, so only the person who sent one reads its
+-- result (services/ocrService.js). Nothing of the document is kept here.
+CREATE TABLE IF NOT EXISTS ocr_scans (
+  job_id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ocr_scans_user ON ocr_scans(user_id, created_at);
 CREATE TABLE IF NOT EXISTS ma_department_settings (
   department TEXT PRIMARY KEY,
   commitment_months INTEGER NOT NULL CHECK (commitment_months BETWEEN 1 AND 24),
