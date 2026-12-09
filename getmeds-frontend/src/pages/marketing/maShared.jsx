@@ -151,8 +151,9 @@ export function printMaForm({ ma, steps, romi }) {
     <tr><td class="k">Type of activity</td><td>${esc((ma.activity_types || []).join(', '))}</td></tr>
     <tr><td class="k">Personnel in-charge</td><td>${esc(ma.personnel_in_charge)}</td></tr>
     <tr><td class="k">Personnel included</td><td>${esc(ma.personnel_included)}</td></tr>
-    <tr><td class="k">Target client / group</td><td>${esc(ma.target_client)}</td></tr>
-    ${(ma.target_customers || []).length ? `<tr><td class="k">Tagged target clients</td><td>${ma.target_customers.map((t) => `${esc(t.name)}${t.category ? ` (${esc(t.category)})` : ''}`).join(', ')}</td></tr>` : ''}
+    ${(ma.target_customers || []).length
+    ? `<tr><td class="k">Target clients</td><td>${ma.target_customers.map((t) => `${esc(t.name)}${t.category ? ` (${esc(t.category)})` : ''}${t.target_amount ? ` · ${esc(peso(t.target_amount))} by ${esc(fmtDate(t.commitment_date))}` : ''}`).join('<br>')}</td></tr>`
+    : `<tr><td class="k">Target client / group</td><td>${esc(ma.target_client)}</td></tr>`}
     <tr><td class="k">Purpose</td><td>${esc(ma.purpose)}</td></tr>
     <tr><td class="k">Description</td><td>${esc(ma.description)}</td></tr>
     <tr><td class="k">Start / end date</td><td>${esc(fmtDate(ma.start_date))} to ${esc(fmtDate(ma.end_date))}</td></tr>

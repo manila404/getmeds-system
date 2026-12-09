@@ -71,10 +71,10 @@ const MaApprovalPage = () => {
                 <Row k="Type of activity">{(ma.activity_types || []).join(', ')}</Row>
                 <Row k="Purpose">{ma.purpose}</Row>
                 <Row k="Description">{ma.description}</Row>
-                <Row k="Target client">{ma.target_client}</Row>
+                {!(data.target_customers || []).length && <Row k="Target client">{ma.target_client}</Row>}
                 {/* Dec 7, 2026: the clients the requester commits to, each with an amount and a date. */}
                 {(data.target_customers || []).length > 0 && (
-                  <Row k="Committed clients">
+                  <Row k="Target clients">
                     <div className="space-y-2">
                       <ul className="space-y-1">
                         {data.target_customers.map((t) => (

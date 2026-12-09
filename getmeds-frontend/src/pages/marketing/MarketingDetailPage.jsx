@@ -473,9 +473,10 @@ const MarketingDetailPage = () => {
                 <Row k="Description">{ma.description}</Row>
                 <Row k="Personnel in-charge">{ma.personnel_in_charge}</Row>
                 <Row k="Personnel included">{ma.personnel_included}</Row>
-                <Row k="Target client / group">{ma.target_client}</Row>
+                {/* Dec 9, 2026: with tagged clients, they are the target clients (no separate line). */}
+                {!(ma.target_customers || []).length && <Row k="Target client / group">{ma.target_client}</Row>}
                 {/* Dec 5, 2026: the clients tagged from Customers that the expected return is aimed at. */}
-                <Row k="Tagged target clients">
+                <Row k="Target clients">
                   {taggingOpen ? (
                     <div className="space-y-2">
                       <TargetClients value={tags} onChange={setTags} expectedReturn={data.romi?.projected?.target?.expected_return}

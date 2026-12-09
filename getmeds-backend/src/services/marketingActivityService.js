@@ -1152,12 +1152,16 @@ async function validateForm(body) {
   const types = Array.isArray(b.activity_types) ? b.activity_types.map((t) => str(t, 100)).filter(Boolean) : [];
   if (!types.length) fail(400, 'VALIDATION_ERROR', 'Choose at least one type of activity.');
   if (types.length > 20) fail(400, 'VALIDATION_ERROR', 'Too many activity types.');
-  const required = { title: 150, purpose: 2000, target_client: 300, target_location: 300 };
+  // Dec 9, 2026: "Target client / group" is no longer typed on the form: the tagged clients are the
+  // target clients, and it is filled in from their names below. Typed text is still taken (older
+  // screens, the API); one of the two is required.
+  const required = { title: 150, purpose: 2000, target_location: 300 };
   const out = { department, activity_types: types };
   for (const [k, max] of Object.entries(required)) {
     out[k] = str(b[k], max);
     if (!out[k]) fail(400, 'VALIDATION_ERROR', `${k.replace(/_/g, ' ')} is required.`);
   }
+  out.target_client = str(b.target_client, 300);
   out.description = str(b.description);
   if (!out.description) fail(400, 'VALIDATION_ERROR', 'Description of the Marketing Activity is required.');
   if (out.description.length > C.NOTES_MAX) {
@@ -1247,6 +1251,11 @@ async function validateForm(body) {
   out.roi_items = roi;
   out.total_requested = total;
   out.target_customers = await parseTargets(b.target_customers, { fund: total, start_date: out.start_date, end_date: out.end_date, department: out.department });
+  if (out.target_customers.length) {
+    const names = out.target_customers.map((t) => t.name).join(', ');
+    out.target_client = names.length > 300 ? `${names.slice(0, 297)}…` : names;
+  }
+  if (!out.target_client) fail(400, 'VALIDATION_ERROR', 'Tag at least one target client.');
   return out;
 }
 

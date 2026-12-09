@@ -433,19 +433,22 @@ describe('Marketing Activities', () => {
     const today = svc._manilaDate();
     const plus = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
+    // Only this MKTG's mails: other MKTGs left in the test database get their own reminders.
+    const no = (await db.prepare('SELECT ma_number FROM ma_requests WHERE id = ?').get(id)).ma_number;
+    const mine = (re) => mails.filter((m) => re.test(m.subject) && m.subject.includes(`-${String(no).padStart(4, '0')}`));
     await db.prepare('UPDATE ma_requests SET start_date = ?, end_date = ? WHERE id = ?').run(plus(-5), plus(2), id);
     await svc.runReminders();
-    expect(mails.filter((m) => /liquidation coming up/.test(m.subject))).toHaveLength(1);
+    expect(mine(/liquidation coming up/)).toHaveLength(1);
     await svc.runReminders();
-    expect(mails.filter((m) => /liquidation coming up/.test(m.subject))).toHaveLength(1); // only once
+    expect(mine(/liquidation coming up/)).toHaveLength(1); // only once
 
     await db.prepare('UPDATE ma_requests SET end_date = ? WHERE id = ?').run(plus(-1), id);
     await svc.runReminders();
     await svc.runReminders();
-    expect(mails.filter((m) => /Liquidation due/.test(m.subject))).toHaveLength(1); // once a day
+    expect(mine(/Liquidation due/)).toHaveLength(1); // once a day
     const next = new Date(Date.now() + 21 * 3600 * 1000);
     await svc.runReminders(next);
-    expect(mails.filter((m) => /Liquidation due/.test(m.subject)).length).toBeGreaterThanOrEqual(2);
+    expect(mine(/Liquidation due/).length).toBeGreaterThanOrEqual(2);
 
     const notice = await db.prepare("SELECT payload FROM notifications WHERE recipient_id = ? AND payload LIKE ? ORDER BY id DESC LIMIT 1").get(medrepId, `%"ma_id":${id}%`);
     expect(JSON.parse(notice.payload).link).toBe(`/marketing/${id}`);
@@ -968,6 +971,11 @@ describe('Marketing Activities', () => {
       // No amounts: the ₱180,000 expected return is split evenly.
       const split = await file({ ...FORM, target_customers: [c1, c2] });
       expect(split.body.data.ma.target_customers.map((t) => t.target_amount)).toEqual(['90000.00', '90000.00']);
+      // Dec 9, 2026: the target client line comes from the tagged clients; one of the two is required.
+      expect(split.body.data.ma.target_client).toBe('Tag Test Hospital, Dr. Tag Test');
+      const noTarget = await file({ ...FORM, target_client: '', target_customers: [] });
+      expect(noTarget.status).toBe(400);
+      expect(noTarget.body.error.message).toBe('Tag at least one target client.');
       const short = await file({ ...FORM, target_customers: [tag(c1, '100000'), tag(c2, '50000')] });
       expect(short.status).toBe(400);
       expect(short.body.error.message).toMatch(/add up to ₱150,000\.00; the expected return is ₱180,000\.00/);

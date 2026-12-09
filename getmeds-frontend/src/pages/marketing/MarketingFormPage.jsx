@@ -236,6 +236,10 @@ const MarketingFormPage = () => {
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!targets.length && !f.target_client) {
+      toast.error('Tag at least one target client.');
+      return;
+    }
     if (reviewing) {
       if (!resubmitNote.trim()) { toast.error('Say why you changed it; the requester reads this.'); return; }
     } else if (isReimbursement && receipts.length === 0 && existingReceipts === 0) {
@@ -383,7 +387,7 @@ const MarketingFormPage = () => {
           <Field title="Personnel included" hint="Pick who is with you from your team, or type a name and press Enter.">
             <PeoplePicker value={included} onChange={setIncluded} options={team?.people || []} />
           </Field>
-          <Field title="Target client / client group" required><input required className={input} value={f.target_client} onChange={set('target_client')} maxLength={300} /></Field>
+          {/* Dec 9, 2026: no typed "Target client / client group": the tagged clients below are the target clients. */}
           <Field title="Target location" required><input required className={input} value={f.target_location} onChange={set('target_location')} maxLength={300} /></Field>
           <Field title="Target number of attendees" required><input required type="number" min="0" step="1" className={input} value={f.target_attendees} onChange={set('target_attendees')} /></Field>
           <div className="grid grid-cols-2 gap-3">
@@ -403,8 +407,8 @@ const MarketingFormPage = () => {
 
       {/* Dec 7, 2026 (Van): after the fund, so each client's amount is allocated from it. */}
       <Section title="Target clients and commitments">
-        <Field title="Tag target clients"
-          hint={`The hospitals, doctors and other clients the expected return (fund × 10) is to come from. For each one, enter the amount you commit them to; the amounts add up to the expected return. If the fund is still blank, it is set from their total. The commitment date is ${commitment.months} months after the activity's end date: their Zoho invoices from the fund's release to that date count toward it. Your Team Lead and Head approve these with the form.`}>
+        <Field title="Tag target clients" required
+          hint={`Who the expected return (fund × 10) comes from. Split evenly by default; change the amounts if needed. Commitment date: ${commitment.months} months after the end date.`}>
           <TargetClients value={targets} onChange={setTargets} expectedReturn={total > 0 ? target.expected_return : null} commitment={commitment}
             excludeId={editing ? editId : null} fundDriven={fundAuto} onSetFund={setFundFromTargets} />
         </Field>
