@@ -277,7 +277,8 @@ exports.getQueue = async (req, res, next) => {
      * tab, so a page number means the same thing everywhere on this screen.
      */
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 25));
+    const maxLimit = stage === 'actionable' && origin === 'getmeds' ? 250 : 100;
+    const limit = Math.min(maxLimit, Math.max(1, parseInt(req.query.limit, 10) || 25));
     const offset = (page - 1) * limit;
     /**
      * The three reads below are independent, so they are issued together.

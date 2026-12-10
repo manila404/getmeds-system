@@ -2,11 +2,14 @@ import React, { useState, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient, useIsFetching, keepPreviousData } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  ShieldCheck, RefreshCw, Search, Download, ChevronLeft, ChevronRight, X
+  ShieldCheck, RefreshCw, Search, Download, ChevronLeft, ChevronRight, X, LayoutGrid, Table2
 } from 'lucide-react';
 import client from '../../api/client';
+import { useAuth } from '../../hooks/useAuth';
 import OrderDetailsModal from '../../components/finance/OrderDetailsModal';
 import FinanceConfirmModal from '../../components/finance/FinanceConfirmModal';
+import FinanceKanbanBoard from '../../components/finance/FinanceKanbanBoard';
+import { canUseFinanceKanban } from '../../components/finance/financeBoardClassifier';
 import MyConfirmationsPanel from '../../components/finance/MyConfirmationsPanel';
 import SalesBySalespersonPanel from '../../components/finance/SalesBySalespersonPanel';
 import { useSearchParams } from 'react-router-dom';
@@ -157,6 +160,7 @@ const StagePill = ({ status }) => {
 
 const FinanceQueuePage = () => {
   const qc = useQueryClient();
+  const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const view  = searchParams.get('view')   || null;         // 'mine' | 'reports' | null
@@ -164,6 +168,27 @@ const FinanceQueuePage = () => {
   const source = searchParams.get('source') || 'getmeds';   // 'getmeds' | 'zoho' | 'all'
   const search = searchParams.get('q')     || '';
   const page   = Math.max(1, parseInt(searchParams.get('page') || '1', 10));
+
+  // Account-scoped Kanban view (Finance One only in production; dev previewable locally)
+  const kanbanAllowed = canUseFinanceKanban(user);
+  const viewPrefKey = `finance_queue_view_v1:${user?.id || 'anon'}`;
+  const [preferredLayout, setPreferredLayout] = useState(() => {
+    try {
+      const saved = localStorage.getItem(viewPrefKey);
+      return saved === 'table' || saved === 'board' ? saved : 'board';
+    } catch {
+      return 'board';
+    }
+  });
+  const setLayoutMode = (mode) => {
+    setPreferredLayout(mode);
+    try {
+      localStorage.setItem(viewPrefKey, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+  const isBoardMode = kanbanAllowed && stage === 'actionable' && source === 'getmeds' && preferredLayout === 'board';
 
   const setParam = (key, value, resetPage = false) => {
     setSearchParams((prev) => {
@@ -192,16 +217,19 @@ const FinanceQueuePage = () => {
   const [customTo, setCustomTo]           = useState('');
 
   // ── Main queue query ────────────────────────────────────────────────────────
+  const effectivePage  = isBoardMode ? 1 : page;
+  const effectiveLimit = isBoardMode ? 250 : 25;
+
   const { data, isLoading, isFetching, refetch } = useQuery({
-    queryKey: ['finance-orders', stage, source, search, page],
+    queryKey: ['finance-orders', stage, source, search, effectivePage, effectiveLimit],
     queryFn: () =>
       client.get('/api/finance/queue', {
         params: {
           stage,
           origin: source === 'all' ? 'all' : source,
           search: search || undefined,
-          page,
-          limit: 25,
+          page: effectivePage,
+          limit: effectiveLimit,
         },
       }).then((r) => r.data),
     refetchInterval: 30_000,
@@ -273,7 +301,7 @@ const FinanceQueuePage = () => {
         const custName  = orders.find((o) => o.id === orderId)?.customer_name || '';
 
         // Optimistically remove from the current list and adjust the count
-        qc.setQueryData(['finance-orders', stage, source, search, page], (old) => {
+        qc.setQueryData(['finance-orders', stage, source, search, effectivePage, effectiveLimit], (old) => {
           if (!old) return old;
           return {
             ...old,
@@ -540,6 +568,34 @@ const FinanceQueuePage = () => {
               />
             </div>
 
+            {/* Board / Table toggle — Finance One account only */}
+            {kanbanAllowed && stage === 'actionable' && source === 'getmeds' && (
+              <div className="inline-flex items-center rounded-md border border-slate-200 overflow-hidden text-xs font-semibold shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('board')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 transition-colors ${
+                    preferredLayout === 'board'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-ink-secondary hover:bg-surface hover:text-ink-primary'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" /> Board
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('table')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 transition-colors ${
+                    preferredLayout === 'table'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white text-ink-secondary hover:bg-surface hover:text-ink-primary'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5" /> Table
+                </button>
+              </div>
+            )}
+
             {/* Source filter — GetMeds is the default */}
             <div className="flex items-center justify-center rounded-md border border-slate-200 overflow-hidden text-xs font-semibold w-full sm:w-auto">
               {[
@@ -572,7 +628,7 @@ const FinanceQueuePage = () => {
             </button>
           </div>
 
-          {/* Table */}
+          {/* Board or Table */}
           {isLoading ? (
             <div className="flex justify-center py-14">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-getmeds-blue" />
@@ -590,6 +646,13 @@ const FinanceQueuePage = () => {
                 </button>
               )}
             </div>
+          ) : isBoardMode ? (
+            <FinanceKanbanBoard
+              orders={orders}
+              userId={user?.id}
+              onOpenOrder={(id) => setDetailOrderId(id)}
+              totalInQueue={pagination.total}
+            />
           ) : (
             <div className="overflow-x-auto">
               <table className="min-w-full text-[13px]">
@@ -672,8 +735,8 @@ const FinanceQueuePage = () => {
             </div>
           )}
 
-          {/* Pagination */}
-          {pagination.total > 0 && (
+          {/* Pagination (table view only — board shows all actionable orders at once) */}
+          {!isBoardMode && pagination.total > 0 && (
             <div className="px-4 py-3 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-ink-secondary">
               <p className="text-center sm:text-left">
                 {pagination.total > 0
