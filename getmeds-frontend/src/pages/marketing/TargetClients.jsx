@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useMutation } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
 import { X, Building2, Stethoscope, User, Truck, Tag, AlertTriangle, Divide, ChevronDown } from 'lucide-react';
 import client from '../../api/client';
 import CustomerAutocomplete from '../../components/orders/CustomerAutocomplete';
@@ -36,6 +37,8 @@ const OTHER = { label: 'Client', Icon: Tag, cls: 'bg-slate-50 text-slate-700 bor
 export const CYCLE_STATUS = {
   reached: ['Reached', 'bg-emerald-50 text-emerald-800 border-emerald-200'],
   in_progress: ['In progress', 'bg-sky-50 text-sky-800 border-sky-200'],
+  // Dec 11, 2026: past the commitment date, still counting (grace period or dates set by hand).
+  grace: ['In grace period', 'bg-amber-50 text-amber-900 border-amber-200'],
   missed: ['Missed', 'bg-red-50 text-red-800 border-red-200'],
   not_released: ['Fund not released yet', 'bg-slate-50 text-slate-600 border-slate-200'],
   not_linked: ['Not linked to Zoho', 'bg-amber-50 text-amber-900 border-amber-200'],
@@ -353,7 +356,46 @@ const TiedDocs = ({ docs }) => {
 };
 
 /** Each tagged client against its own target (detail page). `data`: { rows, summary } from the server. */
-export const TargetProgress = ({ data }) => {
+/**
+ * Dec 11, 2026: set which invoice dates count for one client (Head, their assistant, Management,
+ * Admin). Blank dates = the default (the release → the commitment date + grace). Reason required.
+ */
+const RangeEditor = ({ maId, row, onSaved }) => {
+  const [open, setOpen] = useState(false);
+  const [from, setFrom] = useState(row.custom_range?.from || '');
+  const [until, setUntil] = useState(row.custom_range?.until || '');
+  const [note, setNote] = useState('');
+  const save = useMutation({
+    mutationFn: (body) => client.put(`/api/marketing/${maId}/targets/${row.customer_id}/range`, body).then((r) => r.data?.data),
+    onSuccess: () => { toast.success('Counting dates saved. The requester is told.'); setOpen(false); setNote(''); onSaved?.(); },
+    onError: (err) => toast.error(err?.response?.data?.error?.message || 'Could not save the dates.', { duration: 8000 })
+  });
+  if (!open) {
+    return <button type="button" onClick={() => setOpen(true)} className="text-[11px] font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">Change counting dates…</button>;
+  }
+  const field = 'rounded-md border border-slate-300 bg-white px-2 py-1 text-xs';
+  return (
+    <div className="mt-1.5 rounded-md border border-sky-200 bg-sky-50 p-2.5 text-xs space-y-2">
+      <p className="text-ink-secondary">Which invoice dates count for {row.name}. Leave a date blank for the default (from the release; until the commitment date + {row.grace_days} days grace). It decides which MKTG a client&apos;s invoices fill first.</p>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="font-semibold">Count from<input type="date" className={`${field} block mt-0.5`} value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="font-semibold">Count until<input type="date" className={`${field} block mt-0.5`} value={until} min={from || undefined} onChange={(e) => setUntil(e.target.value)} /></label>
+        <label className="font-semibold flex-1 min-w-[12rem]">Why (the requester reads this)<input className={`${field} block mt-0.5 w-full`} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+      </div>
+      <div className="flex gap-2">
+        <button type="button" disabled={save.isPending || !note.trim()} onClick={() => save.mutate({ count_from: from || null, count_until: until || null, note: note.trim() })}
+          className="rounded-md bg-getmeds-blue px-3 py-1 font-semibold text-white disabled:opacity-50">{save.isPending ? 'Saving…' : 'Save dates'}</button>
+        {(row.custom_range) && (
+          <button type="button" disabled={save.isPending || !note.trim()} onClick={() => save.mutate({ count_from: null, count_until: null, note: note.trim() })}
+            className="rounded-md border border-slate-300 bg-white px-3 py-1 font-semibold text-ink-secondary disabled:opacity-50">Back to default</button>
+        )}
+        <button type="button" onClick={() => setOpen(false)} className="text-ink-secondary hover:text-ink-primary">Cancel</button>
+      </div>
+    </div>
+  );
+};
+
+export const TargetProgress = ({ data, maId = null, canSetRange = false, onSaved = null }) => {
   const rows = data?.rows || [];
   const s = data?.summary;
   if (!rows.length) return <p className="text-sm text-ink-secondary">No target clients tagged, so the return can&apos;t be tracked by client.</p>;
@@ -381,6 +423,7 @@ export const TargetProgress = ({ data }) => {
                 <span>by {fmtDate(r.commitment_date)}</span>
                 {r.achieved != null && <span>Sales <span className="font-semibold text-ink-primary tabular-nums">{peso(r.achieved)}</span> ({r.pct}%) · {r.invoices} invoice{r.invoices === 1 ? '' : 's'}{Number(r.credited) > 0 ? `, less ${peso(r.credited)} credit notes` : ''}</span>}
                 {r.status === 'in_progress' && <span>{r.days_left} day{r.days_left === 1 ? '' : 's'} left · {peso(r.remaining)} to go</span>}
+                {r.status === 'grace' && <span className="text-amber-900">In grace period: {peso(r.remaining)} to go until {fmtDate(r.window_end)} ({r.days_left} day{r.days_left === 1 ? '' : 's'}); it still fills before later MKTGs</span>}
                 {r.status === 'not_linked' && <span>This customer has no Zoho customer yet, so its invoices can&apos;t be found.</span>}
               </div>
               {/* Dec 7, 2026: whose Zoho name the sales came in under; another MedRep's order for this client still counts. */}
@@ -403,6 +446,15 @@ export const TargetProgress = ({ data }) => {
                   <div className={`h-full ${r.status === 'reached' ? 'bg-emerald-500' : r.status === 'missed' ? 'bg-red-400' : 'bg-getmeds-blue'}`} style={{ width: `${pct}%` }} />
                 </div>
               )}
+              {/* Dec 11, 2026: the invoice dates counted, and who set them if not the default. */}
+              {r.window_from && r.window_end && (
+                <p className="mt-1 text-[11px] text-ink-secondary">
+                  Counting invoices {fmtDate(r.window_from)} – {fmtDate(r.window_end)}
+                  {!r.custom_range && r.grace_days > 0 ? ` (commitment date + ${r.grace_days} days grace)` : ''}
+                  {r.custom_range && <span className="text-sky-900"> · set by {r.custom_range.by || 'someone'}{r.custom_range.note ? `: “${r.custom_range.note}”` : ''}</span>}
+                </p>
+              )}
+              {canSetRange && maId && r.commitment_date && <RangeEditor maId={maId} row={r} onSaved={onSaved} />}
               <TiedDocs docs={r.docs} />
             </div>
           );

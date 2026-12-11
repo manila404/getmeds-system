@@ -84,43 +84,103 @@ function addMonths(ymd, n) {
 
 async function settingsRows() {
   try {
-    return await db.prepare('SELECT department, commitment_months FROM ma_department_settings ORDER BY department').all();
+    return await db.prepare('SELECT department, commitment_months, grace_days FROM ma_department_settings ORDER BY department').all();
   } catch (err) {
     if (/ma_department_settings/.test(err.message)) return []; // table not made yet (first boot)
     throw err;
   }
 }
 
-/** { default_months, departments: { [department]: months } } */
+/**
+ * { default_months, departments: { [department]: months },
+ *   default_grace_days, grace_departments: { [department]: days } }
+ * Dec 11, 2026: the grace period: days after the commitment date during which the MKTG still has
+ * first claim on the client's invoices (it was released before any later MKTG); then it is final.
+ */
+const DEFAULT_GRACE_DAYS = 30;
 async function commitmentSettings() {
   const rows = await settingsRows();
   const any = rows.find((r) => r.department === ANY_DEPARTMENT);
   const departments = {};
-  for (const r of rows) if (r.department !== ANY_DEPARTMENT) departments[r.department] = Number(r.commitment_months);
-  return { default_months: any ? Number(any.commitment_months) : C.DEFAULT_COMMITMENT_MONTHS, departments };
+  const grace = {};
+  for (const r of rows) {
+    if (r.department === ANY_DEPARTMENT) continue;
+    departments[r.department] = Number(r.commitment_months);
+    if (r.grace_days !== null && r.grace_days !== undefined) grace[r.department] = Number(r.grace_days);
+  }
+  return {
+    default_months: any ? Number(any.commitment_months) : C.DEFAULT_COMMITMENT_MONTHS, departments,
+    default_grace_days: any && any.grace_days !== null && any.grace_days !== undefined ? Number(any.grace_days) : DEFAULT_GRACE_DAYS,
+    grace_departments: grace
+  };
 }
+const graceFor = (s, department) => s.grace_departments[department] ?? s.default_grace_days;
 
 async function commitmentMonths(department) {
   const s = await commitmentSettings();
   return s.departments[department] ?? s.default_months;
 }
 
-/** Admin: months for a Department ('*' = the default); months null removes a Department's own number. */
-async function setCommitmentMonths(user, { department, months } = {}) {
+/**
+ * Admin: the commitment months and grace days for a Department ('*' = the default). Send either or
+ * both; `months: null` (with no grace_days) removes a Department's own numbers, `grace_days: null`
+ * makes a Department use the default grace.
+ */
+async function setCommitmentMonths(user, { department, months, grace_days: graceDays } = {}) {
   const dept = String(department || '').trim().slice(0, 100);
   if (!dept) fail(400, 'VALIDATION_ERROR', 'Choose a Department.');
-  if (months === null || months === undefined || months === '') {
+  const blank = (v) => v === null || v === '';
+  if (blank(months) && graceDays === undefined) {
     if (dept === ANY_DEPARTMENT) fail(400, 'VALIDATION_ERROR', 'The default needs a number of months.');
     await db.prepare('DELETE FROM ma_department_settings WHERE department = ?').run(dept);
-  } else {
-    const n = Number(months);
-    if (!Number.isInteger(n) || n < 1 || n > 24) fail(400, 'VALIDATION_ERROR', 'Enter 1 to 24 months.');
-    await db.prepare(
-      `INSERT INTO ma_department_settings (department, commitment_months, updated_by, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (department) DO UPDATE SET commitment_months = EXCLUDED.commitment_months, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`
-    ).run(dept, n, user.id, new Date().toISOString());
+    return commitmentSettings();
   }
+  const s = await commitmentSettings();
+  const existing = (await settingsRows()).find((r) => r.department === dept);
+  let m = existing ? Number(existing.commitment_months) : (s.departments[dept] ?? s.default_months);
+  if (months !== undefined && !blank(months)) {
+    m = Number(months);
+    if (!Number.isInteger(m) || m < 1 || m > 24) fail(400, 'VALIDATION_ERROR', 'Enter 1 to 24 months.');
+  }
+  let g = existing && existing.grace_days !== null && existing.grace_days !== undefined ? Number(existing.grace_days) : null;
+  if (graceDays !== undefined) {
+    if (blank(graceDays)) {
+      if (dept === ANY_DEPARTMENT) fail(400, 'VALIDATION_ERROR', 'The default needs a number of grace days (0 for none).');
+      g = null;
+    } else {
+      g = Number(graceDays);
+      if (!Number.isInteger(g) || g < 0 || g > 365) fail(400, 'VALIDATION_ERROR', 'Enter 0 to 365 grace days.');
+    }
+  }
+  await db.prepare(
+    `INSERT INTO ma_department_settings (department, commitment_months, grace_days, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (department) DO UPDATE SET commitment_months = EXCLUDED.commitment_months, grace_days = EXCLUDED.grace_days,
+       updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`
+  ).run(dept, m, g, user.id, new Date().toISOString());
   return commitmentSettings();
+}
+
+/** "2026-03-03" + 30 days → "2026-04-02". */
+function addDays(ymd, n) {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Dec 11, 2026: the invoice dates a client's cycle counts.
+ *   from   the fund's release, or the date set by the Head / assistant / Management / Admin
+ *   end    the commitment date + the Department's grace days, or the date they set
+ *   to     `end`, or today if that is earlier
+ * Returns null while the fund is not released.
+ */
+function windowOf(ma, t, settings, today) {
+  const released = releaseDate(ma);
+  if (!released || !t.commitment_date) return null;
+  const grace = graceFor(settings, ma.department);
+  const from = t.count_from || released;
+  const end = t.count_until || addDays(t.commitment_date, grace);
+  return { from, end, to: end < today ? end : today, grace, custom: Boolean(t.count_from || t.count_until) };
 }
 
 /**
@@ -212,18 +272,18 @@ async function openCyclesByClient(today) {
       ORDER BY advance_posted_at, id`
   ).all();
   const byZid = new Map();
+  const settings = await commitmentSettings();
   for (const ma of mas) {
-    const from = releaseDate(ma);
     const tags = json(ma.target_customers, []).filter((x) => toCents(x.target_amount) && x.commitment_date);
-    if (!from || !tags.length) continue;
+    if (!releaseDate(ma) || !tags.length) continue;
     const zids = await db.prepare('SELECT id, zoho_contact_id FROM customers WHERE id = ANY(?)').all([tags.map((x) => x.customer_id)]);
     const zidOf = new Map(zids.map((r) => [r.id, r.zoho_contact_id || null]));
     for (const x of tags) {
       const zid = zidOf.get(x.customer_id);
-      const to = x.commitment_date < today ? x.commitment_date : today;
-      if (!zid || to < from) continue;
+      const w = windowOf(ma, x, settings, today);
+      if (!zid || !w || w.to < w.from) continue;
       const list = byZid.get(zid) || [];
-      list.push({ maId: ma.id, customerId: x.customer_id, from, to, target: toCents(x.target_amount), alloc: 0, carriedIn: 0, beyond: 0 });
+      list.push({ maId: ma.id, customerId: x.customer_id, from: w.from, to: w.to, target: toCents(x.target_amount), alloc: 0, carriedIn: 0, beyond: 0 });
       byZid.set(zid, list);
     }
   }
@@ -335,6 +395,21 @@ async function linkOrders() {
 // At most once a minute, one at a time (the pages and the daily alerts all call this first).
 let tieRun = null;
 let tiedAt = 0;
+/** Count again on the next look (after counting dates change). */
+const invalidate = () => { tiedAt = 0; };
+
+/** Re-tagged clients keep counting dates already set by hand for them. */
+const RANGE_KEYS = ['count_from', 'count_until', 'range_note', 'range_by', 'range_at'];
+function keepRanges(next, before) {
+  const old = new Map((before || []).map((x) => [x.customer_id, x]));
+  return (next || []).map((x) => {
+    const o = old.get(x.customer_id);
+    if (!o) return x;
+    const kept = {};
+    for (const k of RANGE_KEYS) if (o[k] !== undefined && o[k] !== null) kept[k] = o[k];
+    return { ...x, ...kept };
+  });
+}
 async function ensureTied() {
   if (tieRun) return tieRun;
   if (Date.now() - tiedAt < 60 * 1000) return undefined;
@@ -374,6 +449,7 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
   const zidOf = new Map(zids.map((r) => [r.id, r.zoho_contact_id || null]));
   const released = releaseDate(ma);
   const own = await namesOf(ma.requester_id);
+  const settings = await commitmentSettings();
   const rows = [];
   for (const t of tags) {
     const target = toCents(t.target_amount);
@@ -381,7 +457,10 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
     const row = {
       customer_id: t.customer_id, name: t.name, category: t.category || null,
       target_amount: fromCents(target), commitment_date: t.commitment_date || null,
-      window_from: released, window_to: null, zoho_linked: Boolean(zid),
+      window_from: t.count_from || released, window_to: null, window_end: null, grace_days: graceFor(settings, ma.department),
+      // Dec 11, 2026: counting dates set by hand (Head, assistant, Management, Admin), and why.
+      custom_range: t.count_from || t.count_until ? { from: t.count_from || null, until: t.count_until || null, note: t.range_note || null, by: t.range_by || null, at: t.range_at || null } : null,
+      zoho_linked: Boolean(zid),
       invoiced: null, credited: null, invoices: 0, achieved: null, counted: null, pct: null, remaining: null, status: null
     };
     if (!target || !t.commitment_date) row.status = 'no_commitment';
@@ -389,8 +468,8 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
     else if (!released) row.status = 'not_released';
     else if (!zid) row.status = 'not_linked';
     else {
-      const to = t.commitment_date < today ? t.commitment_date : today;
-      row.window_to = to;
+      const w = windowOf(ma, t, settings, today);
+      Object.assign(row, { window_from: w.from, window_to: w.to, window_end: w.end });
       const docs = await docsOf(ma.id, t.customer_id);
       const cyc = await cycleOf(ma.id, t.customer_id);
       let invoiced = 0; let credited = 0; let invoices = 0;
@@ -421,10 +500,13 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
           amount: fromCents(Math.abs(d.cents)), document_total: fromCents(d.totalCents), carried: d.carried, counted: true
         }))
       });
+      // Dec 11, 2026: past the commitment date but inside the grace period (or a later end set by
+      // hand) it is still counting, with first claim on the client's invoices: 'grace'.
       if (net >= target) row.status = 'reached';
-      else if (t.commitment_date < today) row.status = 'missed';
+      else if (w.end < today) row.status = 'missed';
+      else if (t.commitment_date < today) row.status = 'grace';
       else row.status = 'in_progress';
-      row.days_left = row.status === 'in_progress' ? daysBetween(today, t.commitment_date) : null;
+      row.days_left = ['in_progress', 'grace'].includes(row.status) ? daysBetween(today, row.status === 'grace' ? w.end : t.commitment_date) : null;
     }
     rows.push(row);
   }
@@ -437,7 +519,7 @@ function summarize(rows, ma) {
   const counted = rows.reduce((t, r) => t + (toCents(r.counted) || 0), 0);
   return {
     clients: rows.length,
-    reached: c('reached'), in_progress: c('in_progress'), missed: c('missed'), not_released: c('not_released'),
+    reached: c('reached'), in_progress: c('in_progress'), grace: c('grace'), missed: c('missed'), not_released: c('not_released'),
     not_linked: c('not_linked'), no_commitment: c('no_commitment'),
     target_total: fromCents(target), counted_total: fromCents(counted),
     expected_return: fromCents(expectedCents(ma.total_requested)),
@@ -541,7 +623,7 @@ async function runAlerts(tell, now = new Date()) {
           "SELECT DISTINCT approver_user_id AS id FROM ma_approval_steps WHERE ma_id = ? AND round = ? AND status = 'approved' AND approver_user_id IS NOT NULL"
         ).all(ma.id, ma.round);
         await tell(ma, [ma.requester_id, ...approvers.map((a) => a.id)], `${no}: ${r.name} missed its commitment date`,
-          `${r.name} did not reach its ${no} target by the commitment date ${r.commitment_date}: ₱${Number(r.achieved).toLocaleString('en-PH', { minimumFractionDigits: 2 })} of ₱${Number(r.target_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}.`);
+          `${r.name} did not reach its ${no} target by the end of its counting period (${r.window_end}; commitment date ${r.commitment_date}): ₱${Number(r.achieved).toLocaleString('en-PH', { minimumFractionDigits: 2 })} of ₱${Number(r.target_amount).toLocaleString('en-PH', { minimumFractionDigits: 2 })}.`);
       }
       sent += 1;
     }
@@ -570,6 +652,6 @@ function rescale(tags, fund) {
 }
 
 module.exports = {
-  parse, progress, openCycles, tracker, runAlerts, tieAll, rescale, evenSplit, commitmentSettings, commitmentMonths, setCommitmentMonths, addMonths,
+  parse, progress, openCycles, tracker, runAlerts, tieAll, rescale, evenSplit, keepRanges, invalidate, addDays, DEFAULT_GRACE_DAYS, commitmentSettings, commitmentMonths, setCommitmentMonths, addMonths,
   TargetError, _toCents: toCents, expectedCents
 };

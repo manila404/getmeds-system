@@ -1689,6 +1689,9 @@ CREATE TABLE IF NOT EXISTS ma_department_settings (
 -- Dec 7, 2026: the Head (final approver) may approve a different fund, saying why. The amount the
 -- requester asked for is kept here; total_requested becomes the approved amount.
 ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS original_requested DOUBLE PRECISION;
+-- Dec 11, 2026: days after the commitment date an MKTG keeps first claim on the client's invoices
+-- (NULL on a Department row = use the '*' default; 30 when nothing is set).
+ALTER TABLE ma_department_settings ADD COLUMN IF NOT EXISTS grace_days INTEGER CHECK (grace_days IS NULL OR grace_days BETWEEN 0 AND 365);
 ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS fund_change_note TEXT;
 ALTER TABLE ma_requests ADD COLUMN IF NOT EXISTS fund_changed_by TEXT;
 CREATE INDEX IF NOT EXISTS idx_zoho_credit_notes_customer_date ON zoho_credit_notes(customer_id, date);

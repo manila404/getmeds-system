@@ -9,19 +9,23 @@
  */
 const db = require('../src/db/database');
 const targets = require('../src/services/maClientTargets');
+const ma = require('../src/services/marketingActivityService');
 
 const stamp = Date.now();
 const ZA = `ZA${stamp}`;
 const ZB = `ZB${stamp}`;
 let rep, cA, cB, cC, ma1, ma2;
 
+// Dec 11, 2026: these tests' own Department, with no grace period (the grace tests set their own).
+const DEPT = `CT${stamp}`;
+const GRACE_DEPT = `CTG${stamp}`;
 async function insertMa(fields) {
   const n = (await db.prepare('SELECT COALESCE(MAX(ma_number), 0) + 1 AS n FROM ma_requests').get()).n;
   const r = await db.prepare(
     `INSERT INTO ma_requests (ma_number, status, requester_id, department, activity_types, title, purpose, description, target_client, target_location,
        start_date, end_date, total_requested, advance_posted_at, target_customers)
-     VALUES (?, ?, ?, 'MSA', '["Dinner"]', ?, 'p', 'd', 'c', 'l', '2026-11-01', '2026-11-02', ?, ?, ?)`
-  ).run(n, fields.status, rep, `CT ${stamp}`, fields.fund, fields.released || null, JSON.stringify(fields.tags));
+     VALUES (?, ?, ?, ?, '["Dinner"]', ?, 'p', 'd', 'c', 'l', '2026-11-01', '2026-11-02', ?, ?, ?)`
+  ).run(n, fields.status, rep, fields.department || DEPT, `CT ${stamp}`, fields.fund, fields.released || null, JSON.stringify(fields.tags));
   return r.lastInsertRowid;
 }
 const inv = (id, zid, date, total, status = 'paid', sp = null) => db.prepare(
@@ -29,6 +33,7 @@ const inv = (id, zid, date, total, status = 'paid', sp = null) => db.prepare(
 ).run(`${id}-${stamp}`, date, zid, status, total, sp);
 
 beforeAll(async () => {
+  await db.prepare('INSERT INTO ma_department_settings (department, commitment_months, grace_days, updated_at) VALUES (?, 3, 0, ?)').run(DEPT, new Date().toISOString());
   rep = (await db.prepare("INSERT INTO users (name, email, password_hash, role, approval_status) VALUES (?, ?, 'x', 'medrep', 'approved')")
     .run(`CT rep ${stamp}`, `ct-${stamp}@getmeds.ph`)).lastInsertRowid;
   cA = (await db.prepare("INSERT INTO customers (name, type, category, zoho_contact_id) VALUES (?, 'credit', 'hospital', ?)").run(`CT Big Hospital ${stamp}`, ZA)).lastInsertRowid;
@@ -56,6 +61,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await db.prepare('DELETE FROM ma_department_settings WHERE department IN (?, ?)').run(DEPT, GRACE_DEPT);
   await db.prepare('DELETE FROM ma_requests WHERE requester_id = ?').run(rep);
   await db.prepare('DELETE FROM zoho_invoices WHERE invoice_id LIKE ?').run(`%-${stamp}`);
   await db.prepare('DELETE FROM zoho_credit_notes WHERE creditnote_id LIKE ?').run(`%-${stamp}`);
@@ -186,4 +192,73 @@ test('a credit note takes back from the MKTG that counted its invoice, and a lat
   } finally {
     await db.prepare('DELETE FROM customers WHERE id = ?').run(cD);
   }
+});
+
+describe('grace period and counting dates (Dec 11, 2026)', () => {
+  const ZG = `ZG${stamp}`;
+  let cG, g1, g2;
+  const admin = { id: 0, role: 'admin', name: 'CT Admin' };
+  const at = async (id, today) => (await targets.progress(await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(id), { today })).rows[0];
+
+  beforeAll(async () => {
+    admin.id = (await db.prepare("SELECT id FROM users WHERE email = 'admin@getmeds.ph'").get()).id;
+    await targets.setCommitmentMonths(admin, { department: GRACE_DEPT, months: 3, grace_days: 10 });
+    cG = (await db.prepare("INSERT INTO customers (name, type, category, zoho_contact_id) VALUES (?, 'credit', 'hospital', ?)").run(`CT G ${stamp}`, ZG)).lastInsertRowid;
+    // g1: commitment Nov 20 (+10 days grace → Nov 30). g2: released later, commitment in March.
+    g1 = await insertMa({ department: GRACE_DEPT, status: 'advance_posted', fund: 1000, released: '2026-11-01T02:00:00.000Z',
+      tags: [{ customer_id: cG, name: 'G', category: 'hospital', target_amount: '10000.00', commitment_date: '2026-11-20' }] });
+    g2 = await insertMa({ department: GRACE_DEPT, status: 'advance_posted', fund: 1000, released: '2026-11-15T02:00:00.000Z',
+      tags: [{ customer_id: cG, name: 'G', category: 'hospital', target_amount: '10000.00', commitment_date: '2027-03-01' }] });
+    await inv('g-a', ZG, '2026-11-10', 4000);
+  });
+  afterAll(async () => { await db.prepare('DELETE FROM customers WHERE id = ?').run(cG); });
+
+  test('the grace days come from the Department settings (default 30)', async () => {
+    const s = await targets.commitmentSettings();
+    expect(s.grace_departments[GRACE_DEPT]).toBe(10);
+    expect(s.default_grace_days).toBeGreaterThanOrEqual(0);
+    await expect(targets.setCommitmentMonths(admin, { department: GRACE_DEPT, grace_days: 400 })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+
+  test('after the commitment date it is "in grace", and keeps first claim on new invoices over a later MKTG', async () => {
+    await targets.tieAll({ today: '2026-11-25' });
+    expect(await at(g1, '2026-11-25')).toMatchObject({ status: 'grace', achieved: '4000.00', window_end: '2026-11-30', days_left: 5 });
+    await inv('g-b', ZG, '2026-11-26', 9000); // in g1's grace: g1 takes 6,000 first, the balance 3,000 goes to g2
+    await targets.tieAll({ today: '2026-11-28' });
+    expect(await at(g1, '2026-11-28')).toMatchObject({ status: 'reached', achieved: '10000.00' });
+    expect(await at(g2, '2026-11-28')).toMatchObject({ status: 'in_progress', achieved: '3000.00', carried_in: '3000.00' });
+  });
+
+  test('after the grace period it is final: missed, and later invoices go to the next MKTG', async () => {
+    await db.prepare('DELETE FROM zoho_invoices WHERE invoice_id = ?').run(`g-b-${stamp}`);
+    await inv('g-c', ZG, '2026-12-03', 5000); // after Nov 30
+    await targets.tieAll({ today: '2026-12-05' });
+    expect(await at(g1, '2026-12-05')).toMatchObject({ status: 'missed', achieved: '4000.00' });
+    expect(await at(g2, '2026-12-05')).toMatchObject({ achieved: '5000.00' });
+  });
+
+  test('the Head / Management / Admin can set the counting dates, with a reason; the requester cannot', async () => {
+    const medrep = await db.prepare('SELECT id, name, role FROM users WHERE id = ?').get(rep);
+    await expect(ma.setTargetRange(medrep, g1, cG, { count_until: '2026-12-10', note: 'x' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(ma.setTargetRange(admin, g1, cG, { count_until: '2026-12-10' })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await expect(ma.setTargetRange(admin, g1, cG, { count_from: '2026-12-10', count_until: '2026-12-01', note: 'x' })).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+    await ma.setTargetRange(admin, g1, cG, { count_until: '2026-12-10', note: 'The hospital pays end of month.' });
+    await targets.tieAll({ today: '2026-12-05' });
+    // g1 counts again until Dec 10, first: the Dec 3 invoice fills it (4,000 + 5,000 = 9,000), g2 gets nothing of it.
+    const r = await at(g1, '2026-12-05');
+    expect(r).toMatchObject({ status: 'grace', achieved: '9000.00', window_end: '2026-12-10' });
+    expect(r.custom_range).toMatchObject({ until: '2026-12-10', note: 'The hospital pays end of month.' });
+    expect((await at(g2, '2026-12-05')).achieved).toBe('0.00');
+    const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'target_range_changed'").get(g1);
+    expect(ev.note).toMatch(/Invoices counted for G: the release to 2026-12-10 \(was the release to the commitment date \+ grace\)\. Why: The hospital pays end of month\./);
+    // Back to the default: blank dates.
+    await ma.setTargetRange(admin, g1, cG, { note: 'Back to normal' });
+    const tag = JSON.parse((await db.prepare('SELECT target_customers FROM ma_requests WHERE id = ?').get(g1)).target_customers)[0];
+    expect(tag.count_until).toBeUndefined();
+  });
+
+  test('re-tagging keeps the counting dates set by hand', () => {
+    const kept = targets.keepRanges([{ customer_id: 1, target_amount: '5.00' }], [{ customer_id: 1, count_until: '2027-01-01', range_note: 'n' }]);
+    expect(kept[0]).toMatchObject({ target_amount: '5.00', count_until: '2027-01-01', range_note: 'n' });
+  });
 });

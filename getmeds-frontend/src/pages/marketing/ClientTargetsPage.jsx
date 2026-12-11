@@ -13,7 +13,7 @@ import { TargetChip, CyclePill, CYCLE_STATUS } from './TargetClients';
  * Backend: GET /api/marketing/client-targets (services/maClientTargets.js).
  */
 const FILTERS = [
-  ['', 'All'], ['in_progress', 'In progress'], ['missed', 'Missed'], ['reached', 'Reached'], ['not_released', 'Not released'], ['attention', 'Needs fixing']
+  ['', 'All'], ['in_progress', 'In progress'], ['grace', 'In grace'], ['missed', 'Missed'], ['reached', 'Reached'], ['not_released', 'Not released'], ['attention', 'Needs fixing']
 ];
 /**
  * Dec 7, 2026: the dashboard above the list. Status colours are each shown with their name and
@@ -22,6 +22,7 @@ const FILTERS = [
 const STATUS_ORDER = [
   ['reached', 'Reached', 'bg-emerald-500'],
   ['in_progress', 'In progress', 'bg-sky-500'],
+  ['grace', 'In grace period', 'bg-orange-400'],
   ['missed', 'Missed', 'bg-red-500'],
   ['not_released', 'Fund not released', 'bg-slate-300'],
   ['attention', 'Needs fixing', 'bg-amber-400']
@@ -48,7 +49,7 @@ const Tile = ({ icon: Icon, label, value, sub, tone = 'text-getmeds-blue bg-sky-
 
 const Dashboard = ({ rows, counts, onStatus, status, onTeam, teamKey }) => {
   const tracked = rows.length;
-  const released = rows.filter((r) => ['reached', 'in_progress', 'missed', 'not_linked'].includes(r.status));
+  const released = rows.filter((r) => ['reached', 'in_progress', 'grace', 'missed', 'not_linked'].includes(r.status));
   const target = released.reduce((a, r) => a + Number(r.target_amount || 0), 0);
   const counted = released.reduce((a, r) => a + Number(r.counted || 0), 0);
   const mktgs = new Set(rows.map((r) => r.ma_id)).size;
@@ -63,14 +64,14 @@ const Dashboard = ({ rows, counts, onStatus, status, onTeam, teamKey }) => {
       x.cycles += 1;
       if (r.status === 'reached') x.reached += 1;
       if (r.status === 'missed') x.missed += 1;
-      if (['reached', 'in_progress', 'missed', 'not_linked'].includes(r.status)) { x.target += Number(r.target_amount || 0); x.counted += Number(r.counted || 0); }
+      if (['reached', 'in_progress', 'grace', 'missed', 'not_linked'].includes(r.status)) { x.target += Number(r.target_amount || 0); x.counted += Number(r.counted || 0); }
       m.set(k, x);
     }
     return [...m.values()].sort((a, b) => b.target - a.target || b.cycles - a.cycles);
   }, [rows, teamKey]);
 
   const watch = rows
-    .filter((r) => r.status === 'missed' || (r.status === 'in_progress' && r.days_left != null && r.days_left <= 30))
+    .filter((r) => r.status === 'missed' || r.status === 'grace' || (r.status === 'in_progress' && r.days_left != null && r.days_left <= 30))
     .sort((a, b) => (a.status === b.status ? String(a.commitment_date).localeCompare(String(b.commitment_date)) : a.status === 'missed' ? -1 : 1))
     .slice(0, 6);
 
@@ -158,7 +159,7 @@ const Dashboard = ({ rows, counts, onStatus, status, onTeam, teamKey }) => {
                       </span>
                       <span className="block text-[11px] text-ink-secondary tabular-nums">
                         {r.number} · {r.requester} · {peso(r.achieved || 0)} of {peso(r.target_amount)} ·{' '}
-                        {r.status === 'missed' ? `missed ${fmtDate(r.commitment_date)}` : `${r.days_left} day${r.days_left === 1 ? '' : 's'} left`}
+                        {r.status === 'missed' ? `missed ${fmtDate(r.window_end || r.commitment_date)}` : r.status === 'grace' ? `grace: ${r.days_left} day${r.days_left === 1 ? '' : 's'} left` : `${r.days_left} day${r.days_left === 1 ? '' : 's'} left`}
                       </span>
                     </Link>
                   </li>

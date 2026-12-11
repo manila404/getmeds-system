@@ -494,7 +494,7 @@ const MarketingDetailPage = () => {
                   ) : (
                     <div className="space-y-2">
                       <TargetWarnings warnings={data.target_warnings} tags={ma.target_customers || []} />
-                      <TargetProgress data={data.client_targets} />
+                      <TargetProgress data={data.client_targets} maId={ma.id} canSetRange={can.set_target_range} onSaved={refresh} />
                       {can.tag_targets && (
                         <button type="button" onClick={() => { setTags(ma.target_customers || []); setTaggingOpen(true); }}
                           className="text-xs font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">

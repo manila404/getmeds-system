@@ -371,6 +371,64 @@ const canActAsRequester = (user, ma) => ma.requester_id === user.id || role(user
  * while nobody has approved it yet; after that they change by returning the form to the requester.
  * Clients tagged before Dec 7 without an amount or date can be completed until the MKTG is closed.
  */
+/**
+ * Dec 11, 2026: who may set the invoice dates counted for a tagged client: Admin, Management, and the
+ * MKTG's Head (and the Head's assistants), as approved on any round of it.
+ */
+async function canSetTargetRange(user, ma) {
+  if (['admin', 'management'].includes(role(user))) return true;
+  if (['rejected', 'withdrawn'].includes(ma.status)) return false;
+  const who = await approverIdentity(user);
+  const steps = await db.prepare(
+    `SELECT label, approver_user_id, approver_email FROM ma_approval_steps s WHERE s.ma_id = ? AND ${STEP_FOR}`
+  ).all(ma.id, who.ids, who.emails);
+  return steps.some((s) => isHeadLabel(s.label));
+}
+
+/**
+ * Dec 11, 2026: set the invoice dates counted for one tagged client ("count_from" / "count_until"),
+ * e.g. to give a missed client more time before a later MKTG takes its invoices, or to count from
+ * before the fund's release. Blank = back to the default (the release; the commitment date + grace).
+ * A reason is required; it goes in the history and the requester is told.
+ */
+async function setTargetRange(user, id, customerId, body = {}) {
+  const ma = await loadMa(id);
+  if (!(await canSetTargetRange(user, ma))) fail(403, 'FORBIDDEN', 'Only the Head (or their assistant), Management or Admin can set the counting dates.');
+  const tags = json(ma.target_customers, []);
+  const i = tags.findIndex((x) => Number(x.customer_id) === Number(customerId));
+  if (i < 0) fail(404, 'NOT_FOUND', 'That client is not tagged on this MKTG.');
+  const why = str(body.note, 500);
+  if (!why) fail(400, 'VALIDATION_ERROR', 'Say why the counting dates change; the requester reads this.');
+  const date = (v, what) => {
+    if (v === undefined || v === null || v === '') return null;
+    if (!isYmd(v)) fail(400, 'VALIDATION_ERROR', `${what} must be a date.`);
+    return String(v);
+  };
+  const from = date(body.count_from, 'Count from');
+  const until = date(body.count_until, 'Count until');
+  if (from && until && until < from) fail(400, 'VALIDATION_ERROR', 'Count until is before count from.');
+  const lowest = targetsSvc.addDays(ma.start_date, -180);
+  if (from && from < lowest) fail(400, 'VALIDATION_ERROR', 'Count from is more than six months before the activity.');
+  if (until && tags[i].commitment_date && until > targetsSvc.addDays(tags[i].commitment_date, 731)) fail(400, 'VALIDATION_ERROR', 'Count until is more than two years after the commitment date.');
+  const before = tags[i];
+  const label = (x) => `${x.count_from || 'the release'} to ${x.count_until || 'the commitment date + grace'}`;
+  const actor = actorOf(user);
+  const next = { ...before, count_from: from, count_until: until, range_note: why, range_by: `${actor.name} (${roleLabel(user)})`, range_at: nowIso() };
+  if (!from && !until) { delete next.count_from; delete next.count_until; }
+  tags[i] = next;
+  await db.transaction(async () => {
+    await db.prepare('UPDATE ma_requests SET target_customers = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(tags), nowIso(), ma.id);
+    await logEvent(ma.id, 'target_range_changed', {
+      actor, label: roleLabel(user),
+      note: `Invoices counted for ${before.name}: ${label(next)} (was ${label(before)}). Why: ${why}`
+    });
+    db.afterCommit(() => tellRequester(ma, `${mktgNo(ma.ma_number)}: counting dates changed for ${before.name}`,
+      `${actor.name} set the invoices counted for ${before.name} on ${mktgNo(ma.ma_number)} to ${label(next)}. Why: ${why}`));
+  })();
+  targetsSvc.invalidate();
+  return detail(user, ma.id);
+}
+
 async function canTagTargets(user, ma) {
   if (!(ma.requester_id === user.id || ['admin', 'management'].includes(role(user)))) return false;
   if (['closed', 'rejected', 'withdrawn'].includes(ma.status)) return false;
@@ -451,7 +509,9 @@ async function detail(user, id) {
       return_liquidation: FINANCE.includes(r) && ma.status === 'liquidation_submitted',
       record_actuals: FINANCE.includes(r) && ['liquidation_submitted', 'closed', 'awaiting_receipt'].includes(ma.status),
       // Dec 7, 2026: see canTagTargets.
-      tag_targets: await canTagTargets(user, ma)
+      tag_targets: await canTagTargets(user, ma),
+      // Dec 11, 2026: set which invoice dates count for a tagged client (see setTargetRange).
+      set_target_range: await canSetTargetRange(user, ma)
     },
     romi: await romiFor(ma, liq, level),
     // Dec 7, 2026: each tagged client against its own target and commitment date, and the earlier
@@ -1592,6 +1652,7 @@ async function headEdit(user, id, body) {
     ...body, department: ma.department, request_type: ma.request_type, bank_account_name: ma.bank_account_name,
     bank_account_number: ma.bank_account_number, bank_name: ma.bank_name, bank_details: ma.bank_details
   });
+  f.target_customers = targetsSvc.keepRanges(f.target_customers, json(ma.target_customers, [])); // Dec 11, 2026
   const changed = [];
   for (const [k, label, isJson] of EDIT_FIELDS) {
     const before = ma[k];
@@ -2194,7 +2255,10 @@ async function setTargets(user, id, body) {
   if (!(await canTagTargets(user, ma))) {
     fail(403, 'FORBIDDEN', 'The target clients are approved with the form. To change them, the approver returns it to the requester.');
   }
-  const targets = await parseTargets((body || {}).target_customers, { fund: ma.total_requested, start_date: ma.start_date, end_date: ma.end_date, department: ma.department });
+  const targets = targetsSvc.keepRanges(
+    await parseTargets((body || {}).target_customers, { fund: ma.total_requested, start_date: ma.start_date, end_date: ma.end_date, department: ma.department }),
+    json(ma.target_customers, [])
+  );
   const before = json(ma.target_customers, []);
   const names = (list) => list.map((t) => (t.target_amount ? `${t.name} ${peso(t.target_amount)} by ${t.commitment_date}` : t.name)).join(', ') || 'none';
   await db.transaction(async () => {
@@ -2324,6 +2388,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute, setTargets, headEdit, setTeamDepartment, targetCheck, clientTargets, commitmentSettings, setCommitmentMonths,
+  runReminders, rerouteOpen, scheduleReroute, setTargets, setTargetRange, headEdit, setTeamDepartment, targetCheck, clientTargets, commitmentSettings, setCommitmentMonths,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };
