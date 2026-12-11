@@ -196,7 +196,26 @@ describe('Marketing Activities', () => {
     expect(again.body.data.ma).toMatchObject({ status: 'pending_approval', round: 2, title: 'Breakfast, smaller budget', closed_note: null });
     expect(again.body.data.steps[0]).toMatchObject({ status: 'pending' });
     const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'resubmitted'").get(id);
-    expect(ev.note).toBe('Reopened after it was rejected: Halved it');
+    expect(ev.note).toBe('Reopened after it was rejected; back to DSM / Team Lead (Julius Abucay): Halved it');
+  });
+
+  // Dec 11, 2026: after a rejection it goes back to whoever rejected it; earlier approvals stay.
+  it('a resubmission after the Head rejected it goes back to the Head; the Team Lead\u2019s approval is kept', async () => {
+    const res = await file();
+    const id = res.body.data.ma.id;
+    expect((await approve(tokenFor('tl.ma@getmeds.ph'))).status).toBe(200);
+    expect((await request(app).post(`/api/ma-approvals/${tokenFor('vanessa@example.com')}`).send({ decision: 'reject', note: 'Use it for a product presentation' })).status).toBe(200);
+    mails.length = 0;
+    const again = await request(app).put(`/api/marketing/${id}/resubmit`).set(auth(medrep)).send({ ...FORM, title: 'Product presentation' });
+    expect(again.status).toBe(200);
+    expect(again.body.data.ma).toMatchObject({ status: 'pending_approval', round: 2 });
+    expect(again.body.data.steps.map((s) => [s.label, s.status])).toEqual([['DSM / Team Lead', 'approved'], ['Head', 'pending'], ['Final approval', 'waiting']]);
+    expect(again.body.data.steps[0].decision_note).toMatch(/kept when it was resubmitted after the rejection by Head/);
+    // The Head gets the new link; the Team Lead is not asked again.
+    expect(mails.some((m) => m.to === 'vanessa@example.com' && /ma-approval\//.test(m.text))).toBe(true);
+    expect(mails.some((m) => m.to === 'tl.ma@getmeds.ph' && /ma-approval\//.test(m.text))).toBe(false);
+    const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'resubmitted'").get(id);
+    expect(ev.note).toMatch(/back to Head \(Vanessa Escalderon\)\. Kept: DSM \/ Team Lead/);
   });
 
   it('expired, replaced and withdrawn links stop working', async () => {

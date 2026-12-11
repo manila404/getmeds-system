@@ -1435,6 +1435,12 @@ async function resubmit(user, id, body) {
   if (!canActAsRequester(user, ma)) fail(403, 'FORBIDDEN', 'Only the requester can resubmit it.');
   if (!['returned', 'rejected'].includes(ma.status)) fail(409, 'NOT_RETURNED', 'Only a Marketing Activity returned for revision or rejected can be edited and resubmitted.');
   const wasRejected = ma.status === 'rejected';
+  // Dec 11, 2026: after a rejection it goes back to whoever rejected it: the steps approved before
+  // that one stay approved (carried into the new round), so the Team Lead is not asked again when the
+  // Head rejected. A return for revision still starts again from the first step.
+  const before = wasRejected ? await stepsOf(ma.id, ma.round) : [];
+  const rejectedAt = before.find((x) => x.status === 'rejected') || null;
+  const keep = rejectedAt ? before.filter((x) => x.status === 'approved' && x.step_order < rejectedAt.step_order) : [];
   const f = await validateForm(body);
   const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(ma.requester_id);
   f.personnel_in_charge = requester.name;
@@ -1461,12 +1467,38 @@ async function resubmit(user, id, body) {
     if (r.changes !== 1) fail(409, 'NOT_RETURNED', 'It was already resubmitted or withdrawn.');
     const round = Number((await db.prepare('SELECT round FROM ma_requests WHERE id = ?').get(ma.id)).round);
     await insertSteps(ma.id, round, steps);
-    await logEvent(ma.id, 'resubmitted', { actor: actorOf(user), label: 'Requester', note: [wasRejected ? 'Reopened after it was rejected' : null, note].filter(Boolean).join(': ') || null });
+    // Carry the earlier approvals (matched by step name, only those before the one that rejected).
+    const kept = [];
+    if (keep.length) {
+      const fresh = await db.prepare('SELECT id, label, step_order FROM ma_approval_steps WHERE ma_id = ? AND round = ? ORDER BY step_order').all(ma.id, round);
+      const stopAt = fresh.find((x) => String(x.label).toLowerCase() === String(rejectedAt.label).toLowerCase());
+      for (const k of keep) {
+        const n = fresh.find((x) => String(x.label).toLowerCase() === String(k.label).toLowerCase() && (!stopAt || x.step_order < stopAt.step_order));
+        if (!n) continue;
+        await db.prepare(
+          `UPDATE ma_approval_steps SET status = 'approved', approver_name = ?, approver_email = ?, approver_user_id = ?,
+                  decided_at = ?, decided_via = ?, decision_note = ?, skip_reason = NULL
+            WHERE id = ? AND status IN ('waiting', 'skipped')`
+        ).run(k.approver_name, k.approver_email, k.approver_user_id, k.decided_at, k.decided_via,
+          `Approved in round ${ma.round}; kept when it was resubmitted after the rejection by ${rejectedAt.label}.`, n.id);
+        kept.push(`${k.label} (${k.approver_name || k.approver_email})`);
+      }
+    }
+    const back = rejectedAt ? `${rejectedAt.label} (${rejectedAt.approver_name || rejectedAt.approver_email})` : null;
+    await logEvent(ma.id, 'resubmitted', {
+      actor: actorOf(user), label: 'Requester',
+      note: [
+        wasRejected ? `Reopened after it was rejected${back ? `; back to ${back}` : ''}${kept.length ? `. Kept: ${kept.join(', ')}` : ''}` : null,
+        note
+      ].filter(Boolean).join(': ') || null
+    });
     await advance(ma.id);
     db.afterCommit(async () => {
       const now = await loadMa(ma.id);
       if (now.status === 'pending_approval') {
-        await tellRequester(now, `${mktgNo(now.ma_number)} resubmitted`, `${mktgNo(now.ma_number)} (${now.title}) was resubmitted and sent for approval again, from the first step.`);
+        await tellRequester(now, `${mktgNo(now.ma_number)} resubmitted`, kept.length
+          ? `${mktgNo(now.ma_number)} (${now.title}) was resubmitted and goes back to ${back}; ${kept.join(', ')} already approved it.`
+          : `${mktgNo(now.ma_number)} (${now.title}) was resubmitted and sent for approval again, from the first step.`);
       }
     });
   })();
