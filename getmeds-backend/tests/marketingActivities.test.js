@@ -455,28 +455,37 @@ describe('Marketing Activities', () => {
     expect(liquidation.journal_number).not.toBe(ma.advance_journal_number);
   });
 
-  it('reminds before the end date once, then daily until the liquidation is filed', async () => {
+  // Dec 11, 2026: on the due day (the end date), then every 2 days (9, 11, 13 …) until filed.
+  it('reminds the requester on the due day, then every 2 days, until the liquidation is filed', async () => {
     const id = await approvedMa();
     await request(app).post(`/api/marketing/${id}/post-advance`).set(auth(finance)).send({ company: 'Getmeds', lines: LINES() });
-    const today = svc._manilaDate();
-    const plus = (n) => { const d = new Date(`${today}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-
     // Only this MKTG's mails: other MKTGs left in the test database get their own reminders.
     const no = (await db.prepare('SELECT ma_number FROM ma_requests WHERE id = ?').get(id)).ma_number;
-    const mine = (re) => mails.filter((m) => re.test(m.subject) && m.subject.includes(`-${String(no).padStart(4, '0')}`));
-    await db.prepare('UPDATE ma_requests SET start_date = ?, end_date = ? WHERE id = ?').run(plus(-5), plus(2), id);
-    await svc.runReminders();
-    expect(mine(/liquidation coming up/)).toHaveLength(1);
-    await svc.runReminders();
-    expect(mine(/liquidation coming up/)).toHaveLength(1); // only once
+    const mine = () => mails.filter((m) => /Liquidation due/.test(m.subject) && m.subject.includes(`-${String(no).padStart(4, '0')}`));
+    const at = (ymd) => new Date(`${ymd}T02:00:00Z`); // 10 AM Manila
+    await db.prepare('UPDATE ma_requests SET start_date = ?, end_date = ?, liq_last_reminded_at = NULL WHERE id = ?').run('2027-03-07', '2027-03-09', id);
 
-    await db.prepare('UPDATE ma_requests SET end_date = ? WHERE id = ?').run(plus(-1), id);
-    await svc.runReminders();
-    await svc.runReminders();
-    expect(mine(/Liquidation due/)).toHaveLength(1); // once a day
-    const next = new Date(Date.now() + 21 * 3600 * 1000);
-    await svc.runReminders(next);
-    expect(mine(/Liquidation due/).length).toBeGreaterThanOrEqual(2);
+    await svc.runReminders(at('2027-03-08'));
+    expect(mine()).toHaveLength(0); // not due yet: nothing before the due day
+    await svc.runReminders(at('2027-03-09'));
+    await svc.runReminders(new Date('2027-03-09T08:00:00Z'));
+    expect(mine()).toHaveLength(1); // the due day, once
+    expect(mine()[0].text).toMatch(/Next reminder: 2027-03-11/);
+    await svc.runReminders(at('2027-03-10'));
+    expect(mine()).toHaveLength(1); // not the day after
+    await svc.runReminders(at('2027-03-11'));
+    expect(mine()).toHaveLength(2);
+    await svc.runReminders(at('2027-03-12'));
+    await svc.runReminders(at('2027-03-13'));
+    expect(mine()).toHaveLength(3); // 9, 11, 13
+
+    // Released after the due day: reminded at once, then back on the same days.
+    await db.prepare('UPDATE ma_requests SET liq_last_reminded_at = NULL WHERE id = ?').run(id);
+    await svc.runReminders(at('2027-03-14'));
+    expect(mine()).toHaveLength(4);
+    expect(mine()[3].text).toMatch(/Next reminder: 2027-03-15/);
+    await svc.runReminders(at('2027-03-15'));
+    expect(mine()).toHaveLength(5);
 
     const notice = await db.prepare("SELECT payload FROM notifications WHERE recipient_id = ? AND payload LIKE ? ORDER BY id DESC LIMIT 1").get(medrepId, `%"ma_id":${id}%`);
     expect(JSON.parse(notice.payload).link).toBe(`/marketing/${id}`);

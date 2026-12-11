@@ -2222,36 +2222,35 @@ async function postLiquidation(user, id, b) {
 
 // ─── Reminders (scheduled) ──────────────────────────────────────────────────
 
-const EARLY_DAYS = 3;
-const REPEAT_MS = 20 * 60 * 60 * 1000; // once a day, give or take the schedule
+// Dec 11, 2026: the requester is reminded on the day the liquidation is due (the activity's end
+// date), then every REMIND_EVERY_DAYS days after (e.g. Dec 9, 11, 13 …) until it is filed.
+const REMIND_EVERY_DAYS = 2;
 
 /**
- * Liquidation reminders for released MAs that have no filed liquidation:
- *   once, EARLY_DAYS before the end date ("ends on …, prepare your receipts");
- *   then every day from the end date until it is filed.
+ * Liquidation reminders for released MAs that have no filed liquidation (or a returned one): on the
+ * due date (the end date), then every REMIND_EVERY_DAYS days, counted from the due date. One a day at
+ * most however often the cron runs; a fund released after the due date gets its first reminder at
+ * once, then keeps the same days (9, 11, 13 …).
  */
 async function runReminders(now = new Date()) {
   const today = manilaDate(now);
-  const early = addDays(today, EARLY_DAYS);
   const rows = await db.prepare(
     `SELECT m.* FROM ma_requests m LEFT JOIN ma_liquidations l ON l.ma_id = m.id
       WHERE m.status = 'advance_posted' AND (l.id IS NULL OR l.status = 'returned') AND m.end_date <= ?`
-  ).all(early);
+  ).all(today);
   let sent = 0;
+  const dayDiff = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000);
   for (const ma of rows) {
-    if (ma.end_date > today) {
-      if (ma.liq_early_reminded_at) continue;
-      await db.prepare('UPDATE ma_requests SET liq_early_reminded_at = ? WHERE id = ?').run(now.toISOString(), ma.id);
-      await tellRequester(ma, `${mktgNo(ma.ma_number)} ends on ${ma.end_date}: liquidation coming up`,
-        `${mktgNo(ma.ma_number)} (${ma.title}) ends on ${ma.end_date}. Keep the receipts; file the liquidation ${liqNo(ma.ma_number)} when it is done.`);
-      sent += 1;
-      continue;
-    }
-    if (ma.liq_last_reminded_at && now.getTime() - Date.parse(ma.liq_last_reminded_at) < REPEAT_MS) continue;
+    const days = dayDiff(ma.end_date, today); // days since it was due
+    const last = ma.liq_last_reminded_at ? manilaDate(new Date(ma.liq_last_reminded_at)) : null;
+    if (last && last >= today) continue; // already today
+    const onSchedule = days % REMIND_EVERY_DAYS === 0;
+    const overdueGap = last && dayDiff(last, today) >= REMIND_EVERY_DAYS; // a missed run: catch up
+    if (last && !onSchedule && !overdueGap) continue;
     await db.prepare('UPDATE ma_requests SET liq_last_reminded_at = ? WHERE id = ?').run(now.toISOString(), ma.id);
-    const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${ma.end_date}T00:00:00Z`)) / 86400000);
+    const next = addDays(today, REMIND_EVERY_DAYS - (days % REMIND_EVERY_DAYS || 0) || REMIND_EVERY_DAYS);
     await tellRequester(ma, `Liquidation due: ${liqNo(ma.ma_number)}`,
-      `${mktgNo(ma.ma_number)} (${ma.title}) ${days === 0 ? 'ends today' : `ended ${days} day(s) ago`}. File the liquidation ${liqNo(ma.ma_number)} with your receipts (${peso(ma.advance_amount)} released).`);
+      `${mktgNo(ma.ma_number)} (${ma.title}) ${days === 0 ? 'ends today, so its liquidation is due today' : `ended ${days} day(s) ago; its liquidation was due on ${ma.end_date}`}. File the liquidation ${liqNo(ma.ma_number)} with your receipts (${peso(ma.advance_amount)} released). Next reminder: ${next}, unless it is filed.`);
     sent += 1;
   }
   // Dec 4, 2026: a sponsorship paid directly waits for the sponsored party's receipt: a weekly nudge.
