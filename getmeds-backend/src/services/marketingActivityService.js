@@ -1970,19 +1970,19 @@ async function returnLiquidation(user, id, note) {
 
 /** Validate Finance's journal input and build the Zoho payload. */
 /**
- * Dec 11, 2026: the Zoho journal's Notes: the MKTG's description, then the person in charge on its
- * own line, automatically. Zoho holds NOTES_MAX characters: the description is shortened (…) if the
+ * Dec 11, 2026: the Zoho journal's Notes: the MKTG's description, then " - " and the person in
+ * charge, automatically. Zoho holds NOTES_MAX characters: the description is shortened (…) if the
  * two together would not fit, so the person in charge is never cut off.
  */
 function journalNotes(ma) {
   const desc = String(ma.description || '').trim();
   const who = String(ma.personnel_in_charge || '').trim();
   if (!who) return desc.slice(0, C.NOTES_MAX);
-  const tail = `Person in charge: ${who}`.slice(0, C.NOTES_MAX);
-  const room = C.NOTES_MAX - tail.length - 1;
+  const tail = ` - ${who}`.slice(0, C.NOTES_MAX);
+  const room = C.NOTES_MAX - tail.length;
   if (room <= 0) return tail;
   const body = desc.length > room ? `${desc.slice(0, Math.max(0, room - 1)).trimEnd()}…` : desc;
-  return body ? `${body}\n${tail}` : tail;
+  return body ? `${body}${tail}` : who.slice(0, C.NOTES_MAX);
 }
 
 async function buildJournal(b, { reference, notes, defaults }) {
