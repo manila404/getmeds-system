@@ -6,6 +6,7 @@ import { peso, errText } from './maShared';
 import { useFormDraft } from '../../hooks/useFormDraft';
 import DraftBanner from '../../components/ui/DraftBanner';
 import AccountPicker from './AccountPicker';
+import SearchPicker from './SearchPicker';
 import toast from 'react-hot-toast';
 
 /**
@@ -110,6 +111,8 @@ const JournalFormBody = ({ title, reference, notes, defaults, onSubmit, busy, su
     e.preventDefault();
     const noAccount = lines.findIndex((l) => !l.account_id);
     if (noAccount >= 0) { toast.error(`Line ${noAccount + 1}: choose an account.`); return; }
+    if (!company) { toast.error('Choose the company.'); return; }
+    if (!department) { toast.error('Choose the department.'); return; }
     onSubmit({
       journal_date: date, company, department, pic: pic || undefined,
       lines: lines.map((l) => ({ account_id: l.account_id, debit_or_credit: l.debit_or_credit, amount: Number(l.amount), description: l.description || undefined }))
@@ -130,15 +133,17 @@ const JournalFormBody = ({ title, reference, notes, defaults, onSubmit, busy, su
 
       <div className="mt-3 grid sm:grid-cols-4 gap-3">
         <label className="text-xs font-semibold">Date<input type="date" required className={input} value={date} onChange={(e) => setDate(e.target.value)} /></label>
-        <label className="text-xs font-semibold">Company<select required className={input} value={company} onChange={(e) => setCompany(e.target.value)}>
-          <option value="">Choose…</option>{(opts?.companies || []).map((c) => <option key={c}>{c}</option>)}
-        </select></label>
-        <label className="text-xs font-semibold">Department<select required className={input} value={department} onChange={(e) => setDepartment(e.target.value)}>
-          <option value="">Choose…</option>{(opts?.departments || []).map((c) => <option key={c}>{c}</option>)}
-        </select></label>
-        <label className="text-xs font-semibold">PIC<select className={input} value={pic} onChange={(e) => setPic(e.target.value)}>
-          <option value="">(none)</option>{(opts?.pics || []).map((c) => <option key={c}>{c}</option>)}
-        </select></label>
+        {/* Dec 11, 2026: searchable, like the Account picker; PIC grouped by its prefix (B2B, HOS, RX…). */}
+        <div className="text-xs font-semibold">Company
+          <SearchPicker className="mt-1" ariaLabel="Company" options={opts?.companies || []} value={company} onChange={setCompany} searchPlaceholder="Search company" />
+        </div>
+        <div className="text-xs font-semibold">Department
+          <SearchPicker className="mt-1" ariaLabel="Department" options={opts?.departments || []} value={department} onChange={setDepartment} searchPlaceholder="Search department" />
+        </div>
+        <div className="text-xs font-semibold">PIC
+          <SearchPicker className="mt-1" ariaLabel="PIC" options={opts?.pics || []} value={pic} onChange={setPic} allowNone searchPlaceholder="Search name or team"
+            groupBy={(p) => (String(p).includes(' | ') ? String(p).split(' | ')[0].trim() : 'Other')} />
+        </div>
       </div>
 
       {suggested.hint && (
