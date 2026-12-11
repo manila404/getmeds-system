@@ -239,18 +239,19 @@ const ClientTargetsPage = () => {
       )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        {FILTERS.map(([k, label]) => (
-          <button key={k || 'all'} type="button" onClick={() => setStatus(k)}
-            className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${status === k ? 'bg-getmeds-blue text-white border-getmeds-blue' : 'border-slate-300 text-ink-secondary bg-white'}`}>
-            {label}{k ? ` (${counts[k] || 0})` : ` (${all.length})`}
-          </button>
-        ))}
+        {/* Dec 11, 2026: one dropdown instead of a row of pills (with its count each). */}
+        <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status"
+          className={`rounded-md border bg-white px-2 py-1.5 text-sm ${status ? 'border-getmeds-blue text-getmeds-blue font-semibold' : 'border-slate-300'}`}>
+          {FILTERS.map(([k, label]) => (
+            <option key={k || 'all'} value={k}>{k ? `${label} (${counts[k] || 0})` : `All statuses (${all.length})`}</option>
+          ))}
+        </select>
         <select value={team} onChange={(e) => setTeam(e.target.value)} aria-label="Team"
-          className="ml-auto rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+          className={`rounded-md border bg-white px-2 py-1.5 text-sm ${team ? 'border-getmeds-blue text-getmeds-blue font-semibold' : 'border-slate-300'}`}>
           <option value="">All teams</option>
           {teams.map((t) => <option key={t} value={t}>{t}</option>)}
         </select>
-        <label className="relative">
+        <label className="relative ml-auto">
           <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Client, MKTG, MedRep…"
             className="w-64 rounded-md border border-slate-300 bg-white pl-8 pr-2 py-1.5 text-sm" />
