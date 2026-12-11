@@ -1455,5 +1455,8 @@ module.exports = {
   // Exported for scripts/import-zoho-orders.js's dry run, which needs to say
   // what WOULD happen to each Sales Order without writing anything.
   findLocalOrder,
+  // Dec 11, 2026: also used by zohoReconcileService when the customer on a
+  // Sales Order is changed in Zoho.
+  resolveCustomer,
   IMPORT_MAX
 };

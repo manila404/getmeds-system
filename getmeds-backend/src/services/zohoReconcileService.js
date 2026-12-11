@@ -323,6 +323,53 @@ async function reconcileOrder({ orderId, actorId = null, actorName = 'Auto Sync'
       if (fieldChanges.length) await alertFinancePaidEarly(order, fieldChanges);
     }
 
+    // Dec 11, 2026: the CUSTOMER changed on the Sales Order in Zoho (e.g.
+    // SO-71560 moved from Dr. Lean Marc De Gracia to Dr. Jonathan Jasper
+    // Barnachea). The field diff above never covered it, so the order kept the
+    // old customer — and the next edit made here would have pushed the old
+    // customer back to Zoho. Only when the order's customer is already linked
+    // to a Zoho contact (a brand-new customer not yet in Zoho is left alone).
+    try {
+      const zohoContactId = salesorder.customer_id ? String(salesorder.customer_id) : null;
+      const localCustomer = order.customer_id
+        ? await db.prepare('SELECT id, name, zoho_contact_id FROM customers WHERE id = ?').get(order.customer_id)
+        : null;
+      if (zohoContactId && localCustomer && localCustomer.zoho_contact_id && String(localCustomer.zoho_contact_id) !== zohoContactId) {
+        const { resolveCustomer } = require('./zohoOrderImportService');
+        const nextCustomer = await resolveCustomer(salesorder, new Map());
+        if (nextCustomer && Number(nextCustomer.id) !== Number(localCustomer.id)) {
+          const editedAt = firstIsoWithPrecision(salesorder.last_modified_time, salesorder.date);
+          const changes = [{ key: 'customer', label: 'Customer', localColumn: 'customer_id', oldValue: localCustomer.name, newValue: nextCustomer.name }];
+          await db.transaction(async () => {
+            await db.prepare('UPDATE orders SET customer_id = ?, updated_at = ? WHERE id = ?').run(nextCustomer.id, now, order.id);
+            await logEvent({
+              orderId: order.id,
+              eventType: 'ZOHO_SO_EDITED',
+              oldStatus: order.status,
+              newStatus: order.status,
+              actorId: null,
+              actorName: ZOHO_ACTOR,
+              notes: `Sales Order edited in Zoho — ${summarizeChanges(changes)}`,
+              occurredAt: editedAt.iso,
+              occurredAtExact: editedAt.exact,
+              metadata: { changes, old_customer_id: localCustomer.id, new_customer_id: nextCustomer.id, ...syncMeta }
+            });
+          })();
+          const financeIds = await getUserIdsByRole('finance');
+          await notify({
+            orderId: order.id,
+            recipientIds: Array.from(new Set([order.medrep_user_id, ...financeIds].filter(Boolean))),
+            message: `Order ${order.getmeds_order_id} — customer changed in Zoho: ${localCustomer.name} → ${nextCustomer.name}`,
+            eventType: 'ZOHO_SO_EDITED',
+            orderData: { ...order, customer_name: nextCustomer.name }
+          });
+          action = 'EDIT_BACKFILLED';
+        }
+      }
+    } catch (custErr) {
+      console.warn(`[ZOHO_RECONCILE] customer check for order ${order.id} failed: ${custErr.message}`);
+    }
+
     // Sep 14, 2026: the line items and the total, which the field diff above
     // has never covered — an item swapped or re-priced in Zoho left this order
     // showing the old lines forever. See services/zohoLineSyncService.js.

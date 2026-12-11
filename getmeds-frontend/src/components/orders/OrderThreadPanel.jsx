@@ -40,7 +40,7 @@ const KINDS = {
   resolved: ['ORDER_RESUMED', 'FINANCE_VERIFIED', 'DISPATCH_HOLD_LIFTED', 'TRACKING_HOLD_RELEASED', 'MANAGEMENT_APPROVED', 'RX_VERIFIED', 'CANCEL_REQUEST_DECLINED'],
   dispatch: ['DISPATCH_CATERED', 'DELIVERY_CONFIRMED', 'DISPATCH_TRACKING_ADDED', 'DISPATCH_PROOF_UPLOADED', 'ZOHO_DISPATCHED', 'DR_ISSUED'],
   file: ['ATTACHMENT_UPLOADED', 'PAYMENT_PROOF_UPLOADED', 'RX_UPLOADED'],
-  update: ['ORDER_DETAILS_EDITED', 'ORDER_ITEMS_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
+  update: ['ORDER_DETAILS_EDITED', 'ORDER_ITEMS_EDITED', 'ZOHO_SO_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
 };
 const KIND_OF = Object.fromEntries(Object.entries(KINDS).flatMap(([k, types]) => types.map((t) => [t, k])));
 
@@ -78,6 +78,7 @@ const TITLES = {
   PAYMENT_PROOF_UPLOADED: 'Proof of payment added',
   RX_UPLOADED: 'Prescription added',
   ORDER_DETAILS_EDITED: 'Details updated',
+  ZOHO_SO_EDITED: 'Edited in Zoho',
   ORDER_ITEMS_EDITED: 'Items updated',
   MANAGEMENT_CATERED: 'Management catering claimed',
   MANAGEMENT_RELEASED: 'Management catering released',
@@ -143,6 +144,10 @@ const OLD_LABELS = {
 const NONE = (v) => (v === null || v === undefined || v === '' || v === '(none)' ? null : String(v).trim());
 function detailChanges(e) {
   if (Array.isArray(e.meta.changed_fields)) return e.meta.changed_fields;
+  // Dec 11, 2026: an edit made in Zoho (ZOHO_SO_EDITED) — { label, oldValue, newValue }.
+  if (Array.isArray(e.meta.changes)) {
+    return e.meta.changes.map((c) => ({ field: c.label || c.key, from: NONE(c.oldValue), to: NONE(c.newValue) })).filter((c) => c.from !== c.to);
+  }
   const note = String(e.notes || '');
   const dash = note.indexOf(' — ');
   if (dash < 0) return [];
@@ -163,13 +168,15 @@ function zohoOutcome(e) {
 const DetailsChange = ({ e }) => {
   const [open, setOpen] = useState(false);
   const changes = detailChanges(e);
-  const zoho = zohoOutcome(e);
+  const fromZoho = e.event_type === 'ZOHO_SO_EDITED';
+  const zoho = fromZoho ? null : zohoOutcome(e);
   const shown = open ? changes : changes.slice(0, 3);
   return (
-    <div className="mx-1 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs">
+    <div className={`mx-1 rounded-md border px-2.5 py-2 text-xs ${fromZoho ? 'border-amber-200 bg-amber-50' : 'border-slate-200 bg-slate-50'}`}>
       <p className="flex items-center gap-1.5 flex-wrap">
         <Pencil className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-        <span className="font-semibold text-ink-primary">Details updated</span>
+        <span className="font-semibold text-ink-primary">{fromZoho ? 'Edited in Zoho' : 'Details updated'}</span>
+        {fromZoho && <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">Hub updated to match</span>}
         {zoho === 'ok' && <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">Sent to Zoho</span>}
         {zoho === 'failed' && <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">Zoho not updated</span>}
       </p>
@@ -467,7 +474,7 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
           <p className="text-xs text-ink-secondary text-center py-6">No conversation yet. Holds, replies and Dispatch updates on this order show here.</p>
         )}
         {entries.map((e) => {
-          if (e.event_type === 'ORDER_DETAILS_EDITED') return <DetailsChange key={e.id} e={e} />;
+          if (e.event_type === 'ORDER_DETAILS_EDITED' || e.event_type === 'ZOHO_SO_EDITED') return <DetailsChange key={e.id} e={e} />;
           if (e.event_type === 'ORDER_ITEMS_EDITED') return <ItemsChange key={e.id} e={e} />;
           if (e.kind === 'dispatch' || e.kind === 'file' || e.kind === 'resolved' || e.kind === 'update') {
             const Icon = e.kind === 'dispatch' ? Truck : e.kind === 'file' ? FileText : e.kind === 'update' ? Pencil : CheckCircle2;

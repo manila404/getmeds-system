@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
@@ -227,11 +227,15 @@ const ApprovalQueuePage = () => {
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not send that order back'),
   });
 
+  // Dec 11, 2026: "Cater & review" — claim the order, then open it, so the
+  // whole order is checked before it can be approved.
+  const navigate = useNavigate();
   const caterMutation = useMutation({
     mutationFn: ({ id }) => client.post(`/api/management/orders/${id}/cater`).then((r) => r.data),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       toast.success(res?.data?.message || 'Order catered by you.');
       qc.invalidateQueries({ queryKey: ['management-approval-queue'] });
+      if (vars?.open) navigate(`/orders/${vars.id}`);
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not cater this order'),
   });
@@ -458,16 +462,40 @@ const ApprovalQueuePage = () => {
     const cateredByOther = Boolean(mc) && !cateredByMe;
     const pad = compact ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs';
 
+    // Dec 11, 2026: Approve shows only on an order you catered. Uncatered (or
+    // catered by someone else): "Cater & review" claims it and opens the
+    // order, so the whole order is checked before it is approved.
     return (
       <div className="flex flex-wrap items-center gap-1.5">
-        <button
-          disabled={approveBusy}
-          onClick={() => setApproving({ id: order.id, ref: order.getmeds_order_id })}
-          className={`inline-flex items-center gap-1.5 rounded-md bg-pharmacy-green text-white font-semibold hover:opacity-90 disabled:opacity-50 shadow-2xs ${pad}`}
-        >
-          <ShieldCheck className="w-3.5 h-3.5" />
-          {approveBusy ? 'Syncing…' : compact ? 'Approve' : 'Approve — sync to Zoho'}
-        </button>
+        {cateredByMe ? (
+          <>
+            <button
+              disabled={approveBusy}
+              onClick={() => setApproving({ id: order.id, ref: order.getmeds_order_id })}
+              className={`inline-flex items-center gap-1.5 rounded-md bg-pharmacy-green text-white font-semibold hover:opacity-90 disabled:opacity-50 shadow-2xs ${pad}`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              {approveBusy ? 'Syncing…' : compact ? 'Approve' : 'Approve — sync to Zoho'}
+            </button>
+            <Link
+              to={`/orders/${order.id}`}
+              className={`inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white text-ink-primary font-semibold hover:bg-surface ${pad}`}
+            >
+              <ExternalLink className="w-3.5 h-3.5" /> Open order
+            </Link>
+          </>
+        ) : (
+          <button
+            type="button"
+            disabled={caterBusy}
+            onClick={() => caterMutation.mutate({ id: order.id, open: true })}
+            className={`inline-flex items-center gap-1.5 rounded-md bg-getmeds-blue text-white font-semibold hover:opacity-90 disabled:opacity-50 shadow-2xs ${pad}`}
+            title={cateredByOther ? `Take over from ${mc.by} and open the order to review it` : 'Tag this order as yours and open it to review the whole order'}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            {caterBusy ? 'Opening…' : cateredByOther ? (compact ? 'Take over & review' : `Take over from ${mc.by} & review`) : 'Cater & review'}
+          </button>
+        )}
         <button
           disabled={approveBusy}
           onClick={() => {
@@ -488,7 +516,7 @@ const ApprovalQueuePage = () => {
         >
           <XCircle className="w-3.5 h-3.5" /> Reject
         </button>
-        {cateredByMe ? (
+        {cateredByMe && (
           <button
             type="button"
             disabled={caterBusy}
@@ -497,21 +525,6 @@ const ApprovalQueuePage = () => {
             title="Release catering so another Management user can handle this order"
           >
             <UserMinus className="w-3.5 h-3.5" /> Release
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled={caterBusy}
-            onClick={() => caterMutation.mutate({ id: order.id })}
-            className={`inline-flex items-center gap-1 rounded-md border font-semibold disabled:opacity-50 ${pad} ${
-              cateredByOther
-                ? 'border-indigo-300 bg-white text-indigo-800 hover:bg-indigo-50'
-                : 'border-slate-300 bg-white text-ink-primary hover:bg-surface'
-            }`}
-            title={cateredByOther ? `Take over Management handling from ${mc.by}` : 'Tag this order as catered by you'}
-          >
-            <UserCheck className="w-3.5 h-3.5" />
-            {cateredByOther ? (compact ? 'Take over' : `Take over from ${mc.by}`) : 'Cater'}
           </button>
         )}
       </div>
@@ -526,7 +539,7 @@ const ApprovalQueuePage = () => {
           <h1 className="text-2xl font-semibold text-ink-primary">Approval Queue</h1>
           <p className="text-sm text-ink-secondary mt-1">
             Orders a MedRep submitted, waiting for your go-ahead before they sync to Zoho as a Sales Order.
-            Click <strong>Cater</strong> to tag orders you are handling so Management doesn&rsquo;t double-work the same order.
+            Click <strong>Cater &amp; review</strong> to take an order and open it — check the whole order there; <strong>Approve</strong> shows once the order is yours.
           </p>
         </div>
         <button
