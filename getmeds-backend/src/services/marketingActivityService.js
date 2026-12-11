@@ -2243,10 +2243,28 @@ async function clientTargets(user) {
   const visible = await list(user, { scope: 'all' });
   if (!visible.length) return { rows: [] };
   const mas = await db.prepare(
-    `SELECT m.*, u.name AS requester_name FROM ma_requests m JOIN users u ON u.id = m.requester_id
+    `SELECT m.*, u.name AS requester_name, l.status AS liq_status, l.amount_spent AS liq_amount_spent, l.journal_number AS liq_journal_number
+       FROM ma_requests m JOIN users u ON u.id = m.requester_id LEFT JOIN ma_liquidations l ON l.ma_id = m.id
       WHERE m.id = ANY(?) AND m.target_customers IS NOT NULL ORDER BY m.id DESC`
   ).all([visible.map((m) => m.id)]);
-  return { rows: await targetsSvc.tracker(mas) };
+  // Dec 11, 2026: the MKTG's own details for the row's side panel (LIQ, dates, fund).
+  const rows = await targetsSvc.tracker(mas);
+  const byId = new Map(mas.map((m) => [m.id, m]));
+  return {
+    rows: rows.map((r) => {
+      const m = byId.get(r.ma_id);
+      return {
+        ...r,
+        ma: {
+          start_date: m.start_date, end_date: m.end_date, fund: m.total_requested, original_requested: m.original_requested ?? null,
+          released_at: m.advance_posted_at || null, advance_amount: m.advance_amount ?? null, advance_journal_number: m.advance_journal_number || null,
+          liquidation_number: liqNo(m.ma_number), liquidation_status: m.liq_status || null,
+          liquidation_amount: m.liq_amount_spent ?? null, liquidation_journal_number: m.liq_journal_number || null,
+          request_type: m.request_type, filed_at: m.created_at
+        }
+      };
+    })
+  };
 }
 
 /** Dec 5, 2026: change the tagged target clients of an MKTG (see can.tag_targets). */

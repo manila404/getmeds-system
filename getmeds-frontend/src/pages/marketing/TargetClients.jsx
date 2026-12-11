@@ -314,8 +314,8 @@ const TargetClients = ({ value = [], onChange, expectedReturn = null, commitment
  * Dec 7, 2026: the invoices (and credit notes) tied to this client's cycle, each with its Reference#
  * (SO / GM order) and the GM order in Getmeds when it was made here. A voided one no longer counts.
  */
-const TiedDocs = ({ docs }) => {
-  const [open, setOpen] = useState(false);
+export const TiedDocs = ({ docs, defaultOpen = false }) => {
+  const [open, setOpen] = useState(defaultOpen);
   if (!docs?.length) return null;
   const invoices = docs.filter((d) => d.type === 'invoice').length;
   return (

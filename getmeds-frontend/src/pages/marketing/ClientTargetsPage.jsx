@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowLeft, Loader2, Search, Users, CheckCircle2, Wallet, AlertTriangle, ChevronDown } from 'lucide-react';
+import { ArrowLeft, Loader2, Search, Users, CheckCircle2, Wallet, AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react';
+import ClientTargetDrawer from './ClientTargetDrawer';
 import client from '../../api/client';
 import { peso, errText } from './maShared';
 import { TargetChip, CyclePill, CYCLE_STATUS } from './TargetClients';
@@ -212,6 +213,37 @@ const ClientTargetsPage = () => {
   }, [teamRows]);
   const totals = rows.reduce((t, r) => ({ target: t.target + Number(r.target_amount || 0), counted: t.counted + Number(r.counted || 0) }), { target: 0, counted: 0 });
 
+  // Dec 11, 2026: group the list (by MedRep, client, MKTG or commitment month) with totals per group,
+  // folded by default when grouped, and a side panel for one row.
+  const [groupBy, setGroupBy] = useState('');
+  const [openGroups, setOpenGroups] = useState(() => new Set());
+  const [selected, setSelected] = useState(null);
+  const groups = useMemo(() => {
+    if (!groupBy) return [{ key: '', label: '', rows }];
+    const keyOf = {
+      medrep: (r) => [r.requester || 'No MedRep', r.requester || 'No MedRep'],
+      client: (r) => [String(r.customer_id), r.name],
+      mktg: (r) => [String(r.ma_id), `${r.number} · ${r.title || ''}`],
+      month: (r) => {
+        const d = r.commitment_date;
+        return d ? [d.slice(0, 7), new Date(`${d}T00:00:00`).toLocaleDateString('en-PH', { month: 'long', year: 'numeric' })] : ['~', 'No commitment date'];
+      }
+    }[groupBy];
+    const m = new Map();
+    for (const r of rows) {
+      const [k, label] = keyOf(r);
+      if (!m.has(k)) m.set(k, { key: k, label, rows: [] });
+      m.get(k).rows.push(r);
+    }
+    const list = [...m.values()];
+    return groupBy === 'month' ? list.sort((a, b) => a.key.localeCompare(b.key)) : list.sort((a, b) => a.label.localeCompare(b.label));
+  }, [rows, groupBy]);
+  const toggleGroup = (k) => setOpenGroups((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const sumOf = (list) => list.reduce((t, r) => ({
+    target: t.target + Number(r.target_amount || 0), counted: t.counted + Number(r.counted || 0),
+    reached: t.reached + (r.status === 'reached' ? 1 : 0), missed: t.missed + (r.status === 'missed' ? 1 : 0)
+  }), { target: 0, counted: 0, reached: 0, missed: 0 });
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-6">
       <Link to="/marketing" className="inline-flex items-center gap-1 text-xs font-semibold text-ink-secondary hover:text-ink-primary"><ArrowLeft className="w-3.5 h-3.5" /> Marketing Activities</Link>
@@ -251,6 +283,14 @@ const ClientTargetsPage = () => {
           <option value="">All teams</option>
           {teams.map((t) => <option key={t} value={t}>{t}</option>)}
         </select>
+        <select value={groupBy} onChange={(e) => { setGroupBy(e.target.value); setOpenGroups(new Set()); }} aria-label="Group by"
+          className={`rounded-md border bg-white px-2 py-1.5 text-sm ${groupBy ? 'border-getmeds-blue text-getmeds-blue font-semibold' : 'border-slate-300'}`}>
+          <option value="">No grouping</option>
+          <option value="medrep">Group by MedRep</option>
+          <option value="client">Group by client</option>
+          <option value="mktg">Group by MKTG</option>
+          <option value="month">Group by commitment month</option>
+        </select>
         <label className="relative ml-auto">
           <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Client, MKTG, MedRep…"
@@ -266,7 +306,17 @@ const ClientTargetsPage = () => {
         <p className="mt-6 text-sm text-ink-secondary">No tagged clients{status ? ` ${(CYCLE_STATUS[status] || ['needing attention'])[0].toLowerCase()}` : ''}.</p>
       ) : (
         <>
-          <p className="mt-4 text-xs text-ink-secondary">{rows.length} client cycle{rows.length === 1 ? '' : 's'} · {peso(totals.counted)} of {peso(totals.target)} counted</p>
+          <p className="mt-4 text-xs text-ink-secondary">
+            {rows.length} client cycle{rows.length === 1 ? '' : 's'} · {peso(totals.counted)} of {peso(totals.target)} counted · click a row for its details
+            {groupBy && groups.length > 1 && (
+              <>
+                {' · '}
+                <button type="button" className="font-semibold text-getmeds-blue hover:underline" onClick={() => setOpenGroups(new Set(groups.map((g) => g.key)))}>open all</button>
+                {' / '}
+                <button type="button" className="font-semibold text-getmeds-blue hover:underline" onClick={() => setOpenGroups(new Set())}>fold all</button>
+              </>
+            )}
+          </p>
           <div className="mt-2 overflow-x-auto rounded-xl border border-slate-200 bg-white">
             <table className="min-w-full text-sm">
               <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-ink-secondary">
@@ -277,11 +327,31 @@ const ClientTargetsPage = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((r) => (
-                  <tr key={`${r.ma_id}-${r.customer_id}`} className="align-top">
+                {groups.map((g) => {
+                  const open = !groupBy || openGroups.has(g.key);
+                  const sum = groupBy ? sumOf(g.rows) : null;
+                  return (
+                    <React.Fragment key={g.key || 'all'}>
+                      {groupBy && (
+                        <tr className="bg-slate-50 hover:bg-slate-100 cursor-pointer" onClick={() => toggleGroup(g.key)}>
+                          <td colSpan={7} className="px-3 py-2">
+                            <span className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                              <span className="inline-flex items-center gap-1 font-semibold text-ink-primary">
+                                {open ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}{g.label}
+                              </span>
+                              <span className="text-xs text-ink-secondary tabular-nums">
+                                {g.rows.length} client cycle{g.rows.length === 1 ? '' : 's'} · {sum.reached} reached{sum.missed ? ` · ${sum.missed} missed` : ''} · {peso(sum.counted)} of {peso(sum.target)}{sum.target ? ` (${Math.round((sum.counted / sum.target) * 100)}%)` : ''}
+                              </span>
+                            </span>
+                          </td>
+                        </tr>
+                      )}
+                      {open && g.rows.map((r) => (
+                  <tr key={`${r.ma_id}-${r.customer_id}`} className="align-top cursor-pointer hover:bg-sky-50/60" onClick={() => setSelected(r)}
+                    tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(r); }} aria-label={`Details for ${r.name} on ${r.number}`}>
                     <td className="px-3 py-2.5 max-w-[260px]"><TargetChip t={r} /></td>
                     <td className="px-3 py-2.5 whitespace-nowrap">
-                      <Link to={`/marketing/${r.ma_id}`} className="font-semibold text-getmeds-blue hover:underline">{r.number}</Link>
+                      <Link to={`/marketing/${r.ma_id}`} onClick={(e) => e.stopPropagation()} className="font-semibold text-getmeds-blue hover:underline">{r.number}</Link>
                       <div className="text-xs text-ink-secondary">{r.requester}</div>
                     </td>
                     <td className="px-3 py-2.5 whitespace-nowrap text-xs">{teamKey(r)}</td>
@@ -298,15 +368,20 @@ const ClientTargetsPage = () => {
                     <td className="px-3 py-2.5 whitespace-nowrap">
                       {fmtDate(r.commitment_date)}
                       {r.status === 'in_progress' && <div className="text-xs text-ink-secondary">{r.days_left} day{r.days_left === 1 ? '' : 's'} left</div>}
+                      {r.status === 'grace' && <div className="text-xs text-amber-900">grace until {fmtDate(r.window_end)}</div>}
                     </td>
                     <td className="px-3 py-2.5"><CyclePill status={r.status} /></td>
                   </tr>
-                ))}
+                      ))}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </>
       )}
+      {selected && <ClientTargetDrawer row={selected} teamLabel={teamKey(selected)} onClose={() => setSelected(null)} />}
     </div>
   );
 };
