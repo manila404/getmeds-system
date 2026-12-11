@@ -1969,6 +1969,22 @@ async function returnLiquidation(user, id, note) {
 // ─── Finance posts journals to Zoho Books ───────────────────────────────────
 
 /** Validate Finance's journal input and build the Zoho payload. */
+/**
+ * Dec 11, 2026: the Zoho journal's Notes: the MKTG's description, then the person in charge on its
+ * own line, automatically. Zoho holds NOTES_MAX characters: the description is shortened (…) if the
+ * two together would not fit, so the person in charge is never cut off.
+ */
+function journalNotes(ma) {
+  const desc = String(ma.description || '').trim();
+  const who = String(ma.personnel_in_charge || '').trim();
+  if (!who) return desc.slice(0, C.NOTES_MAX);
+  const tail = `Person in charge: ${who}`.slice(0, C.NOTES_MAX);
+  const room = C.NOTES_MAX - tail.length - 1;
+  if (room <= 0) return tail;
+  const body = desc.length > room ? `${desc.slice(0, Math.max(0, room - 1)).trimEnd()}…` : desc;
+  return body ? `${body}\n${tail}` : tail;
+}
+
 async function buildJournal(b, { reference, notes, defaults }) {
   const f = await journalFields();
   const journalDate = b.journal_date || manilaDate();
@@ -2077,7 +2093,7 @@ async function postAdvance(user, id, b) {
     fail(409, 'ACK_REQUIRED', 'This is a sponsorship and the acknowledgement letter is not attached yet. Ask the requester to add it, or return it for revision.');
   }
   const j = await buildJournal(b || {}, {
-    reference: mktgNo(ma.ma_number), notes: ma.description, defaults: { department: ma.department, company: null, pic: null }
+    reference: mktgNo(ma.ma_number), notes: journalNotes(ma), defaults: { department: ma.department, company: null, pic: null }
   });
   const claim = await db.prepare(
     "UPDATE ma_requests SET posting_claim_at = ? WHERE id = ? AND status = 'for_finance' AND (posting_claim_at IS NULL OR posting_claim_at < ?)"
@@ -2138,7 +2154,7 @@ async function postLiquidation(user, id, b) {
   const ma = await loadMa(id);
   if (ma.status !== 'liquidation_submitted') fail(409, 'NOT_NOW', 'There is no filed liquidation to post.');
   const j = await buildJournal(b || {}, {
-    reference: liqNo(ma.ma_number), notes: ma.description, defaults: { department: ma.department, company: ma.company, pic: ma.pic }
+    reference: liqNo(ma.ma_number), notes: journalNotes(ma), defaults: { department: ma.department, company: ma.company, pic: ma.pic }
   });
   const claim = await db.prepare(
     "UPDATE ma_requests SET posting_claim_at = ? WHERE id = ? AND status = 'liquidation_submitted' AND (posting_claim_at IS NULL OR posting_claim_at < ?)"
@@ -2517,5 +2533,5 @@ module.exports = {
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
   runReminders, rerouteOpen, scheduleReroute, setTargets, setTargetRange, headEdit, setTeamDepartment, targetCheck, clientTargets, clientActivity, commitmentSettings, setCommitmentMonths,
-  mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
+  mktgNo, liqNo, journalNotes, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };
