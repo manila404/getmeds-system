@@ -325,8 +325,8 @@ const MarketingFormPage = () => {
         </div>
       ) : editing ? (
         <div className="mt-3 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3">
-          <p className="text-sm font-semibold text-amber-900">What to fix{existing.ma.returned_by_label ? ` (${existing.ma.returned_by_label})` : ''}</p>
-          <p className="mt-1 text-sm text-amber-950">“{existing.ma.return_note}”</p>
+          <p className="text-sm font-semibold text-amber-900">{existing.ma.status === 'rejected' ? 'Why it was rejected' : 'What to fix'}{existing.ma.status !== 'rejected' && existing.ma.returned_by_label ? ` (${existing.ma.returned_by_label})` : ''}</p>
+          <p className="mt-1 text-sm text-amber-950">“{existing.ma.status === 'rejected' ? existing.ma.closed_note : existing.ma.return_note}”</p>
           <p className="mt-2 text-xs text-amber-900">When you resubmit, it goes through approval again from the first step. The number stays {existing.ma.number}.</p>
         </div>
       ) : (

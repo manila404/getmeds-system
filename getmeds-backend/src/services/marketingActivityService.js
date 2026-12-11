@@ -495,7 +495,8 @@ async function detail(user, id) {
     can: {
       decide: Boolean(myStep),
       // Dec 4, 2026: returned for revision → the requester edits and resubmits (or withdraws).
-      edit_and_resubmit: mine && ma.status === 'returned',
+      // Dec 11, 2026: a rejected MKTG is not final either: the requester can edit and resubmit it.
+      edit_and_resubmit: mine && ['returned', 'rejected'].includes(ma.status),
       return_to_requester: FINANCE.includes(r) && ma.status === 'for_finance' && !ma.posting_claim_at,
       withdraw: mine && ['pending_approval', 'returned'].includes(ma.status),
       resend: (mine || r === 'management') && ma.status === 'pending_approval',
@@ -1432,7 +1433,8 @@ async function withdraw(user, id, note) {
 async function resubmit(user, id, body) {
   const ma = await loadMa(id);
   if (!canActAsRequester(user, ma)) fail(403, 'FORBIDDEN', 'Only the requester can resubmit it.');
-  if (ma.status !== 'returned') fail(409, 'NOT_RETURNED', 'Only a Marketing Activity returned for revision can be edited and resubmitted.');
+  if (!['returned', 'rejected'].includes(ma.status)) fail(409, 'NOT_RETURNED', 'Only a Marketing Activity returned for revision or rejected can be edited and resubmitted.');
+  const wasRejected = ma.status === 'rejected';
   const f = await validateForm(body);
   const requester = await db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(ma.requester_id);
   f.personnel_in_charge = requester.name;
@@ -1447,8 +1449,8 @@ async function resubmit(user, id, body) {
               target_client = ?, target_location = ?, target_attendees = ?, start_date = ?, end_date = ?, particulars = ?,
               total_requested = ?, roi_items = ?, roi_remarks = ?, bank_details = ?, roi_returns_pct = ?,
               request_type = ?, bank_account_name = ?, bank_account_number = ?, bank_name = ?, target_customers = ?,
-              return_note = NULL, updated_at = ?
-        WHERE id = ? AND status = 'returned'`
+              return_note = NULL, closed_note = NULL, updated_at = ?
+        WHERE id = ? AND status IN ('returned', 'rejected')`
     ).run(
       f.department, f.area, f.date_needed, JSON.stringify(f.activity_types), f.title, f.purpose, f.description,
       f.personnel_in_charge, f.personnel_included, f.target_client, f.target_location, f.target_attendees, f.start_date,
@@ -1459,7 +1461,7 @@ async function resubmit(user, id, body) {
     if (r.changes !== 1) fail(409, 'NOT_RETURNED', 'It was already resubmitted or withdrawn.');
     const round = Number((await db.prepare('SELECT round FROM ma_requests WHERE id = ?').get(ma.id)).round);
     await insertSteps(ma.id, round, steps);
-    await logEvent(ma.id, 'resubmitted', { actor: actorOf(user), label: 'Requester', note });
+    await logEvent(ma.id, 'resubmitted', { actor: actorOf(user), label: 'Requester', note: [wasRejected ? 'Reopened after it was rejected' : null, note].filter(Boolean).join(': ') || null });
     await advance(ma.id);
     db.afterCommit(async () => {
       const now = await loadMa(ma.id);
@@ -1565,7 +1567,7 @@ async function approvalView(token) {
  * The three decisions (Dec 4, 2026: 'return' added):
  *   approve   next step, or Finance after the last
  *   return    back to the requester to fix and resubmit (approvals then start again) — a note is required
- *   reject    closed for good — a note is required
+ *   reject    stops it, with the reason; the requester can still edit and resubmit it (Dec 11, 2026) — note required
  */
 const DECISIONS = { approve: 'approved', return: 'returned', reject: 'rejected' };
 const DECIDED = Object.values(DECISIONS);
@@ -1777,7 +1779,7 @@ async function afterDecision(step, decision, text, { actor, via }) {
     db.afterCommit(async () => {
       const ma = await loadMa(step.ma_id);
       await tellRequester(ma, `${mktgNo(ma.ma_number)} was rejected`,
-        `${mktgNo(ma.ma_number)} (${ma.title}) was rejected by ${step.approver_name || step.approver_email} (${step.label}): ${text}`);
+        `${mktgNo(ma.ma_number)} (${ma.title}) was rejected by ${step.approver_name || step.approver_email} (${step.label}): ${text} You can edit it and resubmit it; it goes through approval again from the first step.`);
     });
   } else {
     const status = await advance(step.ma_id, `${actor.name || step.approver_name || step.label}, ${step.label}${text ? `: "${text}"` : ''}`);

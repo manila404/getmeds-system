@@ -178,7 +178,7 @@ describe('Marketing Activities', () => {
     expect(mails.some((m) => m.to === 'finance@getmeds.ph' && /To release/.test(m.subject))).toBe(true);
   });
 
-  it('a rejection closes it and tells the requester why', async () => {
+  it('a rejection stops it and tells the requester why; the requester can edit and resubmit it', async () => {
     const res = await file();
     const id = res.body.data.ma.id;
     const r = await request(app).post(`/api/ma-approvals/${tokenFor('tl.ma@getmeds.ph')}`).send({ decision: 'reject', note: 'Budget too high' });
@@ -188,6 +188,15 @@ describe('Marketing Activities', () => {
     expect(d.body.data.ma.closed_note).toMatch(/Budget too high/);
     expect(d.body.data.steps.map((s) => s.status)).toEqual(['rejected', 'cancelled', 'cancelled']);
     expect(mails.some((m) => m.to === 'medrep@getmeds.ph' && /rejected/.test(m.subject))).toBe(true);
+    // Dec 11, 2026: not final: the requester edits and resubmits it; approval starts again.
+    expect(d.body.data.can.edit_and_resubmit).toBe(true);
+    expect((await request(app).put(`/api/marketing/${id}/resubmit`).set(auth(medrep2)).send(FORM)).status).toBe(403);
+    const again = await request(app).put(`/api/marketing/${id}/resubmit`).set(auth(medrep)).send({ ...FORM, title: 'Breakfast, smaller budget', resubmit_note: 'Halved it' });
+    expect(again.status).toBe(200);
+    expect(again.body.data.ma).toMatchObject({ status: 'pending_approval', round: 2, title: 'Breakfast, smaller budget', closed_note: null });
+    expect(again.body.data.steps[0]).toMatchObject({ status: 'pending' });
+    const ev = await db.prepare("SELECT note FROM ma_events WHERE ma_id = ? AND action = 'resubmitted'").get(id);
+    expect(ev.note).toBe('Reopened after it was rejected: Halved it');
   });
 
   it('expired, replaced and withdrawn links stop working', async () => {

@@ -269,7 +269,7 @@ const MarketingDetailPage = () => {
         if (ma.no_liquidation) return { done: 'Completed', text: `Paid to ${ma.bank_account_name || 'the sponsored party'}${ca} · their receipt is in. No liquidation needed.`, tone: 'emerald' };
         return { done: 'Completed', text: `Advance${ca} and liquidation${liq} are posted in Zoho Books.`, tone: 'emerald' };
       }
-      case 'rejected': return { done: 'Ended', text: 'Rejected · closed for good', tone: 'red' };
+      case 'rejected': return { text: `Rejected · ${ma.requester?.name || 'the requester'} can edit and resubmit it`, tone: 'red' };
       case 'withdrawn': return { done: 'Ended', text: 'Withdrawn by the requester', tone: 'slate' };
       default: return { text: statusLabel, tone: 'slate' };
     }
@@ -350,10 +350,17 @@ const MarketingDetailPage = () => {
             )}
           </div>
         )}
-        {['rejected', 'withdrawn'].includes(ma.status) && ma.closed_note && (
-          <div className="mt-4 rounded-lg border border-red-300 bg-red-50 text-red-950 px-4 py-3 text-[13px]">
-            <p className="font-semibold flex items-center gap-1.5"><XCircle className="w-4 h-4 text-red-700 shrink-0" />{ma.status === 'rejected' ? 'Rejected' : 'Withdrawn'}</p>
-            <p className="mt-0.5 text-xs">{ma.closed_note}</p>
+        {['rejected', 'withdrawn'].includes(ma.status) && (ma.closed_note || (ma.status === 'rejected' && can.edit_and_resubmit)) && (
+          <div className="mt-4 rounded-lg border border-red-300 bg-red-50 text-red-950 px-4 py-3 text-[13px] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="font-semibold flex items-center gap-1.5"><XCircle className="w-4 h-4 text-red-700 shrink-0" />{ma.status === 'rejected' ? 'Rejected' : 'Withdrawn'}</p>
+              {ma.closed_note && <p className="mt-0.5 text-xs">{ma.closed_note}</p>}
+              {/* Dec 11, 2026: not final: the requester can fix it and send it again. */}
+              {ma.status === 'rejected' && <p className="mt-0.5 text-xs text-red-800">It can be edited and resubmitted; it then goes through approval again from the first step. The number stays {ma.number}.</p>}
+            </div>
+            {ma.status === 'rejected' && can.edit_and_resubmit && (
+              <Link to={`/marketing/${ma.id}/edit`} className="shrink-0 px-3 py-1.5 rounded-md bg-red-600 text-white text-xs font-semibold hover:bg-red-700">Edit and resubmit</Link>
+            )}
           </div>
         )}
         {needsReceipt && (

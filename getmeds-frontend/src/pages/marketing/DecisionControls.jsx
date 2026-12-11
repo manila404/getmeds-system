@@ -6,7 +6,7 @@ import { peso } from './maShared';
  * The approver's three choices (Dec 4, 2026), the same on the emailed-link page and inside Getmeds:
  *   Approve                 goes on to the next approver (or Finance); a note is optional
  *   Return for revision     back to the requester to fix and resubmit; approvals start again — note required
- *   Reject                  closed for good — note required
+ *   Reject                  stops it; the requester can still edit and resubmit — note required
  * `onDecide(decision, note, approvedAmount)` must return a promise.
  *
  * Dec 7, 2026 (Van): the Head finalizes the fund. With `canAdjustFund`, "Approve at another amount…"
@@ -20,7 +20,7 @@ const MODES = {
     cls: 'bg-amber-600 hover:bg-amber-700'
   },
   reject: {
-    ask: 'Why are you rejecting it? The requester reads this. A rejected request is closed for good.',
+    ask: 'Why are you rejecting it? The requester reads this, and can still edit it and resubmit it for approval from the first step.',
     confirm: 'Reject',
     Icon: XCircle,
     cls: 'bg-red-600 hover:bg-red-700'
