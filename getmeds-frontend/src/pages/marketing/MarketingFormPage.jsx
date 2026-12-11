@@ -376,7 +376,7 @@ const MarketingFormPage = () => {
             <textarea required rows={3} className={input} value={f.purpose} onChange={set('purpose')} maxLength={2000} />
           </Field>
           <Field title="Description of the marketing activity" required className="sm:col-span-2"
-            hint={`${f.description.length} / ${notesMax} characters. This becomes the Notes on the Zoho journal, followed by " - " and the person in charge.`}>
+            hint={`${f.description.length} / ${notesMax} characters. This becomes the Notes on the Zoho journal, under the title and followed by " - " and the person in charge.`}>
             <textarea required rows={3} className={input} value={f.description} onChange={set('description')} maxLength={notesMax} />
           </Field>
           <Field title="Personnel in-charge" hint="The person filing this request.">

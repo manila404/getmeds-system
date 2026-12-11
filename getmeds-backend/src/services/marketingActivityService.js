@@ -1975,14 +1975,18 @@ async function returnLiquidation(user, id, note) {
  * two together would not fit, so the person in charge is never cut off.
  */
 function journalNotes(ma) {
+  // Dec 11, 2026: "{Title}\n{Description} - {Person in charge}". The title and the name are kept
+  // whole; only the description is shortened (…) to fit Zoho's NOTES_MAX.
+  const title = String(ma.title || '').trim();
   const desc = String(ma.description || '').trim();
   const who = String(ma.personnel_in_charge || '').trim();
-  if (!who) return desc.slice(0, C.NOTES_MAX);
-  const tail = ` - ${who}`.slice(0, C.NOTES_MAX);
-  const room = C.NOTES_MAX - tail.length;
-  if (room <= 0) return tail;
+  const head = title ? `${title}\n` : '';
+  const tail = who ? ` - ${who}` : '';
+  const room = C.NOTES_MAX - head.length - tail.length;
+  if (room <= 0) return `${head}${who}`.slice(0, C.NOTES_MAX);
   const body = desc.length > room ? `${desc.slice(0, Math.max(0, room - 1)).trimEnd()}…` : desc;
-  return body ? `${body}${tail}` : who.slice(0, C.NOTES_MAX);
+  if (!body) return `${head}${who}`.trim().slice(0, C.NOTES_MAX);
+  return `${head}${body}${tail}`;
 }
 
 async function buildJournal(b, { reference, notes, defaults }) {

@@ -166,12 +166,15 @@ export const TargetRow = ({ t, fund = null }) => {
         <p className="mt-1 text-base font-semibold tabular-nums leading-tight break-words text-ink-primary">{money(t.expected_return)}</p>
         <p className="text-[11px] text-ink-secondary">Fund requested × {t.multiplier}</p>
       </div>
+      {/* Dec 11, 2026: shown only once there is a number of attendees to divide by. */}
+      {t.per_attendee != null && (
       <div className="relative rounded-lg border border-getmeds-blue/30 bg-getmeds-blue/5 px-3 py-2.5 pr-7 min-w-0">
         <ExplainButton label="Expected per doctor" explain={exDoctor} />
         <p className="text-[11px] font-semibold uppercase tracking-wide text-getmeds-blue-dark leading-tight">Expected per doctor</p>
         <p className="mt-1 text-base font-semibold tabular-nums leading-tight break-words text-ink-primary">{t.per_attendee == null ? '–' : money(t.per_attendee)}</p>
         <p className="text-[11px] text-ink-secondary">{t.attendees ? `Expected return ÷ ${t.attendees} target attendee${t.attendees === 1 ? '' : 's'}` : 'Enter the target number of attendees'}</p>
       </div>
+      )}
     </div>
   );
 };
@@ -192,20 +195,30 @@ const RomiPanel = ({ r, compact = false }) => {
         : '(Net contribution ÷ investment) × 100';
 
   const ex = explainers(r, { isActual, full });
+  // Dec 11, 2026: a box with nothing to show ("–", "N/A", "Incomplete") is left out; the investment
+  // always shows. With no products yet, one line says what to add instead of a row of blanks.
+  const has = (v) => v !== null && v !== undefined && v !== '';
+  const showRomi = !hidden && r.status === 'ok' && has(r.romi_pct);
+  const nothingYet = !has(r.total_revenue) && !has(r.net_contribution) && !has(r.roas);
   return (
     <div className="space-y-3">
       {!isActual && <TargetRow t={r.target} fund={r.fund} />}
       {/* As many boxes per row as fit at a readable width, wherever the panel sits. */}
       <div className="grid gap-2 grid-cols-[repeat(auto-fill,minmax(10.5rem,1fr))]">
         <Stat label={investLabel} value={money(invest)} explain={ex.invest} />
-        <Stat label={isActual ? 'Actual net revenue' : 'Expected net revenue'} value={money(r.total_revenue)} sub="VAT out, after discounts and returns" explain={ex.revenue} />
-        {full && !compact && <Stat label={isActual ? 'Actual COGS' : 'Expected COGS'} value={money(r.total_cogs)} explain={ex.cogs} />}
-        {full && !compact && <Stat label="Gross profit" value={money(r.gross_profit)} cls={tone(r.gross_profit)} explain={ex.gross} />}
-        {'net_contribution' in r && <Stat label="Net contribution" value={money(r.net_contribution)} cls={tone(r.net_contribution)} sub="Gross profit − investment" explain={ex.net} />}
-        <Stat label={isActual ? 'Actual ROMI' : 'Projected ROMI'} value={romiValue} sub={romiSub}
-          cls={r.status === 'ok' && !hidden ? tone(r.romi_pct) : 'text-ink-secondary'} explain={hidden ? null : ex.romi} />
-        <Stat label={isActual ? 'Actual ROAS' : 'Projected ROAS'} value={roasOf(r.roas)} sub="Revenue ÷ investment" explain={ex.roas} />
+        {has(r.total_revenue) && <Stat label={isActual ? 'Actual net revenue' : 'Expected net revenue'} value={money(r.total_revenue)} sub="VAT out, after discounts and returns" explain={ex.revenue} />}
+        {full && !compact && has(r.total_cogs) && <Stat label={isActual ? 'Actual COGS' : 'Expected COGS'} value={money(r.total_cogs)} explain={ex.cogs} />}
+        {full && !compact && has(r.gross_profit) && <Stat label="Gross profit" value={money(r.gross_profit)} cls={tone(r.gross_profit)} explain={ex.gross} />}
+        {has(r.net_contribution) && <Stat label="Net contribution" value={money(r.net_contribution)} cls={tone(r.net_contribution)} sub="Gross profit − investment" explain={ex.net} />}
+        {showRomi && <Stat label={isActual ? 'Actual ROMI' : 'Projected ROMI'} value={romiValue} sub={romiSub} cls={tone(r.romi_pct)} explain={ex.romi} />}
+        {has(r.roas) && <Stat label={isActual ? 'Actual ROAS' : 'Projected ROAS'} value={roasOf(r.roas)} sub="Revenue ÷ investment" explain={ex.roas} />}
       </div>
+      {nothingYet && !isActual && !(r.missing?.length) && (
+        <p className="text-xs text-ink-secondary">Add the products and expected quantities under Expected return to see the projected revenue and ROMI.</p>
+      )}
+      {r.status === 'incomplete' && !nothingYet && !hidden && (
+        <p className="text-xs text-ink-secondary">The ROMI shows once the figures below are filled in.</p>
+      )}
 
       {!compact && r.lines?.length > 0 && (
         <div className="overflow-x-auto">

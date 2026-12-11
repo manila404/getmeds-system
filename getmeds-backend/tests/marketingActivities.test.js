@@ -369,7 +369,7 @@ describe('Marketing Activities', () => {
     expect(ma.company).toBe('2MG');
     const j = getBooks()._get(ma.advance_journal_id);
     expect(j.reference_number).toBe(ma.number);
-    expect(j.notes).toBe(`${FORM.description} - Juan dela Cruz`); // Dec 11, 2026
+    expect(j.notes).toBe(`${FORM.title}\n${FORM.description} - Juan dela Cruz`); // Dec 11, 2026
     expect(j.journal_date).toBe('2026-12-03');
     expect(j.custom_fields.map((c) => c.value)).toEqual(['MD TELESALES', '2MG', 'HOS | CAVITE']);
     expect(j.journal_number).toBeDefined();
@@ -451,7 +451,7 @@ describe('Marketing Activities', () => {
     expect(liquidation.company).toBe('Getmeds'); // defaults to the advance's company
     const j = getBooks()._get(liquidation.journal_id);
     expect(j.reference_number).toBe(ma.liquidation_number);
-    expect(j.notes).toBe(`${FORM.description} - Juan dela Cruz`); // Dec 11, 2026
+    expect(j.notes).toBe(`${FORM.title}\n${FORM.description} - Juan dela Cruz`); // Dec 11, 2026
     expect(liquidation.journal_number).not.toBe(ma.advance_journal_number);
   });
 
@@ -1159,9 +1159,11 @@ describe('Marketing Activities', () => {
 // Dec 11, 2026: the person in charge always fits in the Zoho journal's Notes (500 characters).
 test('journal notes: the description, then the person in charge; a long description is shortened', () => {
   const svc2 = require('../src/services/marketingActivityService');
-  expect(svc2.journalNotes({ description: 'Breakfast for 90', personnel_in_charge: 'Paolo Paradero' })).toBe('Breakfast for 90 - Paolo Paradero');
-  const long = svc2.journalNotes({ description: 'x'.repeat(500), personnel_in_charge: 'Paolo Paradero' });
+  expect(svc2.journalNotes({ title: 'COMC Christmas Party', description: 'Breakfast for 90', personnel_in_charge: 'Paolo Paradero' }))
+    .toBe('COMC Christmas Party\nBreakfast for 90 - Paolo Paradero');
+  const long = svc2.journalNotes({ title: 'COMC Christmas Party', description: 'x'.repeat(500), personnel_in_charge: 'Paolo Paradero' });
   expect(long.length).toBe(500);
+  expect(long.startsWith('COMC Christmas Party\nxxx')).toBe(true);
   expect(long.endsWith('… - Paolo Paradero')).toBe(true);
-  expect(svc2.journalNotes({ description: 'Only text', personnel_in_charge: '' })).toBe('Only text');
+  expect(svc2.journalNotes({ title: 'T', description: 'Only text', personnel_in_charge: '' })).toBe('T\nOnly text');
 });
