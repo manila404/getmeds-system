@@ -94,16 +94,18 @@ test('each client against its own target, from the release to its commitment dat
   await targets.tieAll({ today: '2026-12-07' });
   const { rows, summary } = await targets.progress(ma, { today: '2026-12-07' });
   const by = Object.fromEntries(rows.map((r) => [r.customer_id, r]));
-  // A: invoices are tied in date order until its 200,000 is reached; the 400,000 invoice does it.
-  expect(by[cA]).toMatchObject({ status: 'reached', achieved: '400000.00', counted: '200000.00', invoices: 1, window_from: '2026-11-03', window_to: '2026-11-30' });
+  // A: the 400,000 invoice fills its 200,000 target; with no other MKTG open for A, the rest (and the
+  // 50,000 after it) is beyond its target.
+  expect(by[cA]).toMatchObject({ status: 'reached', achieved: '200000.00', counted: '200000.00', invoices: 1, window_from: '2026-11-03', window_to: '2026-11-30',
+    carried_in: '0.00', beyond_target: '250000.00' });
   expect(by[cA].docs).toEqual([{
     type: 'invoice', number: `INV-A1-${stamp}`, reference: `SO-A1-${stamp}`, getmeds_order_id: null, order_id: null,
-    date: '2026-11-10', salesperson: `CT | REP ${stamp}`, amount: '400000.00', counted: true
+    date: '2026-11-10', salesperson: `CT | REP ${stamp}`, amount: '200000.00', document_total: '400000.00', carried: false, counted: true
   }]);
   expect(by[cB]).toMatchObject({ status: 'missed', invoiced: '30000.00', credited: '5000.00', achieved: '25000.00', remaining: '55000.00' });
-  expect(by[cA]).toMatchObject({ by_requester: '400000.00', by_others: '0.00' });
-  // B: another MedRep's invoice would count too; its credit note (no reference) goes with this cycle.
-  expect(by[cB].docs.map((d) => d.type).sort()).toEqual(['credit_note', 'invoice', 'invoice']);
+  expect(by[cA]).toMatchObject({ by_requester: '200000.00', by_others: '0.00' });
+  // B: its credit note (no reference) comes off this cycle; a ₱0 invoice counts for nothing.
+  expect(by[cB].docs.map((d) => d.type).sort()).toEqual(['credit_note', 'invoice']);
   expect(by[cC]).toMatchObject({ status: 'not_linked', zoho_linked: false });
   // The big buyer counts only up to its own 200,000: 200,000 + 25,000, not 475,000.
   expect(summary).toMatchObject({ reached: 1, missed: 1, not_linked: 1, counted_total: '225000.00', expected_return: '300000.00' });
@@ -144,7 +146,7 @@ test('alerts go once: reached to the requester, missed to the requester and appr
   expect(told.filter((t) => t[0] === ma1)).toEqual([]);
 });
 
-test("an invoice counts for one MKTG only: what's left after a target is reached goes to the client's next MKTG", async () => {
+test('overlapping MKTGs: the first released fills first, and the balance of the same invoice goes to the next', async () => {
   const ma3 = await insertMa({
     status: 'advance_posted', fund: 4000, released: '2026-11-05T02:00:00.000Z',
     tags: [{ customer_id: cA, name: 'A', category: 'hospital', target_amount: '40000.00', commitment_date: '2026-11-30' }]
@@ -152,9 +154,36 @@ test("an invoice counts for one MKTG only: what's left after a target is reached
   await targets.tieAll({ today: '2026-12-07' });
   const ma = await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(ma3);
   const [row] = (await targets.progress(ma, { today: '2026-12-07' })).rows;
-  // a1 is ma1's; a3 (another MedRep's order) is free, so it is this MKTG's.
-  expect(row).toMatchObject({ status: 'reached', achieved: '50000.00', by_requester: '0.00', by_others: '50000.00' });
-  expect(row.docs.map((d) => d.number || d.amount)).toEqual(['50000.00']);
-  const tied = await db.prepare('SELECT ma_id FROM ma_target_docs WHERE doc_id = ?').all(`a1-${stamp}`);
-  expect(tied.map((r) => r.ma_id)).toEqual([ma1]);
+  // a1 (₱400,000, Nov 10): ma1 (released Nov 3) takes its 200,000, the balance fills ma3's 40,000.
+  expect(row).toMatchObject({ status: 'reached', achieved: '40000.00', carried_in: '40000.00', by_requester: '40000.00' });
+  expect(row.docs).toEqual([expect.objectContaining({ number: `INV-A1-${stamp}`, amount: '40000.00', document_total: '400000.00', carried: true })]);
+  const parts = await db.prepare('SELECT ma_id, amount FROM ma_target_allocations WHERE doc_id = ? ORDER BY ma_id').all(`a1-${stamp}`);
+  expect(parts.map((r) => [r.ma_id, Number(r.amount)])).toEqual([[ma1, 200000], [ma3, 40000]]);
+  // ma1 is unchanged by the newer MKTG; what is left over shows on the last one open.
+  const first = (await targets.progress(await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(ma1), { today: '2026-12-07' })).rows.find((r) => r.customer_id === cA);
+  expect(first).toMatchObject({ achieved: '200000.00', beyond_target: '0.00' });
+  expect(row.beyond_target).toBe('210000.00'); // 160,000 left of a1 + a3's 50,000
+});
+
+test('a credit note takes back from the MKTG that counted its invoice, and a later invoice fills the room again', async () => {
+  const ZD = `ZD${stamp}`;
+  const cD = (await db.prepare("INSERT INTO customers (name, type, category, zoho_contact_id) VALUES (?, 'credit', 'hospital', ?)").run(`CT D ${stamp}`, ZD)).lastInsertRowid;
+  try {
+    const m1 = await insertMa({ status: 'advance_posted', fund: 1000, released: '2026-11-01T02:00:00.000Z',
+      tags: [{ customer_id: cD, name: 'D', category: 'hospital', target_amount: '10000.00', commitment_date: '2026-11-30' }] });
+    const m2 = await insertMa({ status: 'advance_posted', fund: 1000, released: '2026-11-02T02:00:00.000Z',
+      tags: [{ customer_id: cD, name: 'D', category: 'hospital', target_amount: '10000.00', commitment_date: '2026-11-30' }] });
+    await inv('d1', ZD, '2026-11-05', 15000);
+    await db.prepare('UPDATE zoho_invoices SET invoice_number = ? WHERE invoice_id = ?').run(`INV-D1-${stamp}`, `d1-${stamp}`);
+    await db.prepare("INSERT INTO zoho_credit_notes (creditnote_id, date, customer_id, status, total, reference_number) VALUES (?, '2026-11-06', ?, 'open', 6000, ?)").run(`cnd-${stamp}`, ZD, `INV-D1-${stamp}`);
+    await inv('d2', ZD, '2026-11-07', 4000);
+    await targets.tieAll({ today: '2026-12-07' });
+    const at = async (id) => (await targets.progress(await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(id), { today: '2026-12-07' })).rows[0];
+    // d1 15,000 → m1 10,000 + m2 5,000; the 6,000 credit note comes off m2 first (5,000) then m1 (1,000);
+    // d2 4,000 then refills m1 (1,000) and m2 (3,000).
+    expect((await at(m1)).achieved).toBe('10000.00');
+    expect((await at(m2)).achieved).toBe('3000.00');
+  } finally {
+    await db.prepare('DELETE FROM customers WHERE id = ?').run(cD);
+  }
 });

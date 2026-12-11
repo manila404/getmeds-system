@@ -1636,6 +1636,37 @@ CREATE TABLE IF NOT EXISTS ma_target_docs (
   PRIMARY KEY (doc_type, doc_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ma_target_docs_ma ON ma_target_docs(ma_id, customer_id);
+-- Dec 11, 2026: replaces ma_target_docs (kept, no longer written). A client's invoices fill its
+-- MKTGs in the order their funds were released, the balance of an invoice going on to the next
+-- MKTG, so one invoice can count partly for several (services/maClientTargets.js). Worked out again
+-- in full each time; one row per document and MKTG with the part counted there.
+CREATE TABLE IF NOT EXISTS ma_target_allocations (
+  doc_type TEXT NOT NULL CHECK (doc_type IN ('invoice', 'credit_note')),
+  doc_id TEXT NOT NULL,
+  ma_id INTEGER NOT NULL REFERENCES ma_requests(id) ON DELETE CASCADE,
+  customer_id INTEGER NOT NULL,
+  amount NUMERIC(14,2) NOT NULL,            -- counted here (a credit note's is negative)
+  doc_total NUMERIC(14,2),
+  doc_number TEXT,
+  reference_number TEXT,
+  doc_date TEXT,
+  salesperson TEXT,
+  carried INTEGER NOT NULL DEFAULT 0,       -- 1: the balance of an invoice an earlier MKTG also counted
+  order_id INTEGER,
+  getmeds_order_id TEXT,
+  computed_at TEXT NOT NULL,
+  PRIMARY KEY (doc_type, doc_id, ma_id, customer_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ma_target_alloc_ma ON ma_target_allocations(ma_id, customer_id);
+CREATE TABLE IF NOT EXISTS ma_target_cycles (
+  ma_id INTEGER NOT NULL REFERENCES ma_requests(id) ON DELETE CASCADE,
+  customer_id INTEGER NOT NULL,
+  counted NUMERIC(14,2) NOT NULL DEFAULT 0,
+  carried_in NUMERIC(14,2) NOT NULL DEFAULT 0, -- of `counted`, the balance carried from earlier MKTGs' invoices
+  beyond NUMERIC(14,2) NOT NULL DEFAULT 0,     -- the client's sales in this window beyond every open target
+  computed_at TEXT NOT NULL,
+  PRIMARY KEY (ma_id, customer_id)
+);
 -- Dec 7, 2026: how many months after the activity's end date a tagged client's commitment date
 -- falls, per Department ('*' = every other Department). Default 3 when nothing is set.
 -- Dec 9, 2026: scans sent to the shared OCR service, so only the person who sent one reads its

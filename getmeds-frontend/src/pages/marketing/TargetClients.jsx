@@ -319,13 +319,13 @@ const TiedDocs = ({ docs }) => {
     <div className="mt-1.5">
       <button type="button" onClick={() => setOpen((v) => !v)} className="inline-flex items-center gap-1 text-[11px] font-semibold text-getmeds-blue hover:text-getmeds-blue-dark">
         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
-        {open ? 'Hide' : 'Show'} the {invoices} invoice{invoices === 1 ? '' : 's'}{docs.length > invoices ? ` and ${docs.length - invoices} credit note${docs.length - invoices === 1 ? '' : 's'}` : ''} tied to this MKTG
+        {open ? 'Hide' : 'Show'} the {invoices} invoice{invoices === 1 ? '' : 's'}{docs.length > invoices ? ` and ${docs.length - invoices} credit note${docs.length - invoices === 1 ? '' : 's'}` : ''} counted for this MKTG
       </button>
       {open && (
         <div className="mt-1 overflow-x-auto">
           <table className="min-w-full text-[11.5px]">
             <thead className="text-left text-ink-secondary">
-              <tr><th className="pr-3 py-1 font-semibold">Document</th><th className="pr-3 py-1 font-semibold">Reference#</th><th className="pr-3 py-1 font-semibold">GM order</th><th className="pr-3 py-1 font-semibold">Date</th><th className="pr-3 py-1 font-semibold">Salesperson</th><th className="py-1 font-semibold text-right">Amount</th></tr>
+              <tr><th className="pr-3 py-1 font-semibold">Document</th><th className="pr-3 py-1 font-semibold">Reference#</th><th className="pr-3 py-1 font-semibold">GM order</th><th className="pr-3 py-1 font-semibold">Date</th><th className="pr-3 py-1 font-semibold">Salesperson</th><th className="py-1 font-semibold text-right">Counted here</th></tr>
             </thead>
             <tbody>
               {docs.map((d, i) => (
@@ -335,7 +335,13 @@ const TiedDocs = ({ docs }) => {
                   <td className="pr-3 py-0.5 whitespace-nowrap">{d.order_id ? <Link to={`/orders/${d.order_id}`} className="text-getmeds-blue hover:underline">{d.getmeds_order_id}</Link> : '—'}</td>
                   <td className="pr-3 py-0.5 whitespace-nowrap">{fmtDate(d.date)}</td>
                   <td className="pr-3 py-0.5 whitespace-nowrap">{d.salesperson || '—'}</td>
-                  <td className="py-0.5 text-right tabular-nums whitespace-nowrap">{d.type === 'credit_note' ? '−' : ''}{peso(d.amount)}</td>
+                  <td className="py-0.5 text-right tabular-nums whitespace-nowrap">
+                    {d.type === 'credit_note' ? '−' : ''}{peso(d.amount)}
+                    {/* Dec 11, 2026: only part of the document counts here; the rest went to another MKTG or is beyond target. */}
+                    {d.document_total != null && Number(d.document_total) !== Number(d.amount) && (
+                      <span className="block text-[10.5px] text-ink-secondary">of {peso(d.document_total)}{d.carried ? ' · balance carried over' : ''}</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -355,7 +361,7 @@ export const TargetProgress = ({ data }) => {
     <div className="space-y-2">
       {s && (
         <p className="text-xs text-ink-secondary">
-          {s.released_on ? <>Each client&apos;s Zoho invoices from the release on {fmtDate(s.released_on)} to its commitment date are tied to this MKTG by their Reference# until its target is reached (less credit notes, VAT included). </> : <>Tracking starts when Finance releases the fund. </>}
+          {s.released_on ? <>Each client&apos;s Zoho invoices from the release on {fmtDate(s.released_on)} to its commitment date count toward its target, less credit notes (VAT included), matched by their Reference#. When the same client is on several MKTGs, the one released first fills first and the balance of the invoice goes on to the next. </> : <>Tracking starts when Finance releases the fund. </>}
           <span className="font-semibold text-ink-primary">{s.reached} of {s.clients} reached</span>
           {s.missed > 0 && <span className="text-red-700 font-semibold"> · {s.missed} missed</span>}
           {s.released_on && <> · {peso(s.counted_total)} of {peso(s.target_total)} counted (each client up to its own target)</>}
@@ -383,6 +389,13 @@ export const TargetProgress = ({ data }) => {
                   By {r.by_salesperson.map((b, i) => (
                     <span key={b.salesperson || i}>{i > 0 && ' · '}<span className={b.requester ? 'font-semibold text-ink-primary' : ''}>{b.salesperson || 'no salesperson'}{b.requester ? ' (filer)' : ''}</span> {peso(b.amount)}</span>
                   ))}
+                </p>
+              )}
+              {/* Dec 11, 2026: overlapping MKTGs: what came over from earlier ones, and what is left over. */}
+              {(Number(r.carried_in) > 0 || Number(r.beyond_target) > 0) && (
+                <p className="mt-1 text-[11px] text-ink-secondary">
+                  {Number(r.carried_in) > 0 && <span>{peso(r.carried_in)} is the balance of invoices an earlier MKTG for this client also counted. </span>}
+                  {Number(r.beyond_target) > 0 && <span className="text-emerald-800">{peso(r.beyond_target)} more sales in this window, beyond the target.</span>}
                 </p>
               )}
               {r.achieved != null && (

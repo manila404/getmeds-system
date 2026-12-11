@@ -182,108 +182,154 @@ function evenSplit(total, n) {
 /** The day the fund was released (Manila), or null. */
 const releaseDate = (ma) => (ma.advance_posted_at && !BEFORE_RELEASE.includes(ma.status) ? manilaDate(new Date(ma.advance_posted_at)) : null);
 
-// ─── Tying each invoice to the MKTG by its reference (Dec 7, 2026) ──────────
+// ─── Counting a client's sales for its MKTGs: fill the first, carry the balance (Dec 11, 2026) ─
 //
-// The client's invoices in the window are tied to the MKTG one by one (ma_target_docs), each with its
-// Reference# (the Sales Order number, or the GM order id) and, when the order was made in Getmeds,
-// the GM order itself. Zoho is not touched: Reference# stays the GM / SO number the ordering needs.
-//   - in date order, until the client's target is reached: later invoices stay free for the client's
-//     next MKTG (a new cycle), so an invoice counts for one MKTG only;
-//   - the MKTG released first takes them first when two MKTGs for one client overlap;
-//   - a credit note goes with the invoice it refers to; one that refers to none goes with the cycle
-//     whose window it falls in;
-//   - a tied invoice voided later stops counting (the tie stays, marked).
-// Every invoice of the client counts, whoever the salesperson: an order through another MedRep in
-// the window is still a return on the activity.
+// A client can be on several MKTGs at once (overlapping windows). Its Zoho invoices are counted in
+// date order, and each invoice fills the MKTGs in the order their funds were released:
+//   - the first MKTG takes what it still needs to reach its target;
+//   - the balance of that invoice goes on to the next MKTG whose window the invoice falls in, and so
+//     on, so overlapping MKTGs reach their goals together instead of one invoice being wasted on one;
+//   - what is left once every open MKTG is full is shown as "beyond target" on the last one;
+//   - only invoices inside an MKTG's own window (its release → its commitment date) count for it.
+// Credit notes take back from the MKTGs that counted the invoice they refer to (the latest first),
+// or, with no invoice to refer to, from the MKTGs open on that date; the room they free is filled by
+// later invoices. Every invoice of the client counts, whoever the salesperson.
+//
+// Worked out again in full each time (at most once a minute), from the invoices as Zoho has them
+// now: a voided invoice simply drops out. Earlier MKTGs fill first, so a newer MKTG never takes
+// anything away from an older one. Stored in ma_target_allocations (one row per document and MKTG,
+// with the part counted there, its Reference# and the GM order behind it) and ma_target_cycles.
+// Zoho is not touched: Reference# stays the GM / SO number the ordering needs.
 
 const LIVE = (a) => `${a}.deleted_at IS NULL AND lower(coalesce(${a}.status, '')) NOT IN ('draft', 'void')`;
+const cents = (n) => Math.round(Number(n || 0) * 100);
 
-/** Tie the client's credit notes that belong to this cycle (see above). */
-async function tieCredits(maId, customerId, zid, from, to, now) {
-  await db.prepare(
-    `INSERT INTO ma_target_docs (doc_type, doc_id, ma_id, customer_id, doc_number, reference_number, doc_date, tied_at)
-     SELECT 'credit_note', c.creditnote_id, ?, ?, c.creditnote_number, c.reference_number, c.date, ?
-       FROM zoho_credit_notes c
-      WHERE c.customer_id = ? AND ${LIVE('c')}
-        AND (c.reference_number IN (SELECT doc_number FROM ma_target_docs WHERE ma_id = ? AND customer_id = ? AND doc_type = 'invoice')
-          OR (c.date >= ? AND c.date <= ? AND (c.reference_number IS NULL
-              OR c.reference_number NOT IN (SELECT invoice_number FROM zoho_invoices WHERE customer_id = ? AND invoice_number IS NOT NULL))))
-     ON CONFLICT DO NOTHING`
-  ).run(maId, customerId, now, zid, maId, customerId, from, to, zid);
-}
-
-/** Net of what is tied to this cycle (centavos), voided / deleted documents left out. */
-async function tiedNet(maId, customerId) {
-  const r = await db.prepare(
-    `SELECT COALESCE(SUM(CASE WHEN d.doc_type = 'invoice' THEN i.total ELSE -c.total END), 0) AS t
-       FROM ma_target_docs d
-       LEFT JOIN zoho_invoices i ON d.doc_type = 'invoice' AND i.invoice_id = d.doc_id AND ${LIVE('i')}
-       LEFT JOIN zoho_credit_notes c ON d.doc_type = 'credit_note' AND c.creditnote_id = d.doc_id AND ${LIVE('c')}
-      WHERE d.ma_id = ? AND d.customer_id = ?`
-  ).get(maId, customerId);
-  return Math.round(Number(r.t) * 100);
-}
-
-async function tieCycle(ma, t, zid, released, today, now) {
-  const target = toCents(t.target_amount);
-  const to = t.commitment_date < today ? t.commitment_date : today;
-  if (!target || to < released) return;
-  await tieCredits(ma.id, t.customer_id, zid, released, to, now);
-  let net = await tiedNet(ma.id, t.customer_id);
-  if (net >= target) return;
-  const free = await db.prepare(
-    `SELECT i.invoice_id, i.invoice_number, i.reference_number, i.date, i.total FROM zoho_invoices i
-      WHERE i.customer_id = ? AND i.date >= ? AND i.date <= ? AND ${LIVE('i')}
-        AND NOT EXISTS (SELECT 1 FROM ma_target_docs d WHERE d.doc_type = 'invoice' AND d.doc_id = i.invoice_id)
-      ORDER BY i.date, i.invoice_number, i.invoice_id`
-  ).all(zid, released, to);
-  let added = false;
-  for (const i of free) {
-    const r = await db.prepare(
-      `INSERT INTO ma_target_docs (doc_type, doc_id, ma_id, customer_id, doc_number, reference_number, doc_date, tied_at)
-       VALUES ('invoice', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
-    ).run(i.invoice_id, ma.id, t.customer_id, i.invoice_number, i.reference_number, i.date, now);
-    if (!r.changes) continue;
-    added = true;
-    net += Math.round(Number(i.total) * 100);
-    if (net >= target) break;
-  }
-  if (added) await tieCredits(ma.id, t.customer_id, zid, released, to, now);
-}
-
-/** The GM order behind each tied invoice: by invoice number, SO number (split SOs too) or GM id. */
-async function linkOrders() {
-  await db.prepare(
-    `UPDATE ma_target_docs d SET order_id = o.id, getmeds_order_id = o.getmeds_order_id FROM orders o
-      WHERE d.order_id IS NULL AND d.doc_type = 'invoice'
-        AND (o.zoho_invoice_number = d.doc_number OR o.zoho_so_number = d.reference_number OR o.getmeds_order_id = d.reference_number)`
-  ).run();
-  await db.prepare(
-    `UPDATE ma_target_docs d SET order_id = o.id, getmeds_order_id = o.getmeds_order_id
-       FROM order_split_sales_orders s JOIN orders o ON o.id = s.order_id
-      WHERE d.order_id IS NULL AND d.doc_type = 'invoice' AND s.zoho_so_number = d.reference_number`
-  ).run();
-}
-
-/** Tie every released cycle's invoices (MKTGs in the order their funds were released). */
-async function tieAll({ today = manilaDate(), now = new Date().toISOString() } = {}) {
+/** The open cycles (MKTG × client) to fill, grouped by the client's Zoho id, oldest release first. */
+async function openCyclesByClient(today) {
   const mas = await db.prepare(
     `SELECT * FROM ma_requests WHERE target_customers IS NOT NULL AND advance_posted_at IS NOT NULL
         AND status NOT IN ('rejected', 'withdrawn', 'pending_approval', 'returned', 'for_finance')
       ORDER BY advance_posted_at, id`
   ).all();
+  const byZid = new Map();
   for (const ma of mas) {
-    const released = releaseDate(ma);
-    const tags = json(ma.target_customers, []).filter((x) => x.target_amount && x.commitment_date);
-    if (!released || !tags.length) continue;
+    const from = releaseDate(ma);
+    const tags = json(ma.target_customers, []).filter((x) => toCents(x.target_amount) && x.commitment_date);
+    if (!from || !tags.length) continue;
     const zids = await db.prepare('SELECT id, zoho_contact_id FROM customers WHERE id = ANY(?)').all([tags.map((x) => x.customer_id)]);
     const zidOf = new Map(zids.map((r) => [r.id, r.zoho_contact_id || null]));
     for (const x of tags) {
       const zid = zidOf.get(x.customer_id);
-      if (zid) await tieCycle(ma, x, zid, released, today, now);
+      const to = x.commitment_date < today ? x.commitment_date : today;
+      if (!zid || to < from) continue;
+      const list = byZid.get(zid) || [];
+      list.push({ maId: ma.id, customerId: x.customer_id, from, to, target: toCents(x.target_amount), alloc: 0, carriedIn: 0, beyond: 0 });
+      byZid.set(zid, list);
     }
   }
+  return byZid;
+}
+
+/** Fill one client's cycles from its invoices and credit notes; returns the allocation rows. */
+async function fillClient(zid, cycles) {
+  const from = cycles.reduce((m, c) => (c.from < m ? c.from : m), cycles[0].from);
+  const to = cycles.reduce((m, c) => (c.to > m ? c.to : m), cycles[0].to);
+  const invoices = await db.prepare(
+    `SELECT 'invoice' AS kind, invoice_id AS id, invoice_number AS number, reference_number AS reference, date, total, salesperson_name AS sp
+       FROM zoho_invoices i WHERE customer_id = ? AND date >= ? AND date <= ? AND ${LIVE('i')}`
+  ).all(zid, from, to);
+  const credits = await db.prepare(
+    `SELECT 'credit_note' AS kind, creditnote_id AS id, creditnote_number AS number, reference_number AS reference, date, total, salesperson_name AS sp
+       FROM zoho_credit_notes c WHERE customer_id = ? AND date >= ? AND ${LIVE('c')}`
+  ).all(zid, from);
+  // By date; on the same day invoices first, then by number, so the order never changes between runs.
+  const events = [...invoices, ...credits].sort((a, b) => String(a.date).localeCompare(String(b.date))
+    || (a.kind === b.kind ? 0 : a.kind === 'invoice' ? -1 : 1) || String(a.number || '').localeCompare(String(b.number || '')) || String(a.id).localeCompare(String(b.id)));
+  const rows = [];
+  const held = new Map(); // invoice number → [{ cycle, amount }] in the order they were filled
+  const add = (ev, c, amount, carried) => rows.push({
+    doc_type: ev.kind, doc_id: ev.id, ma_id: c.maId, customer_id: c.customerId, amount,
+    doc_total: cents(ev.total), doc_number: ev.number || null, reference_number: ev.reference || null,
+    doc_date: ev.date, salesperson: ev.sp || null, carried: carried ? 1 : 0
+  });
+  for (const ev of events) {
+    const amount = cents(ev.total);
+    if (amount <= 0) continue;
+    const open = cycles.filter((c) => c.from <= ev.date && ev.date <= c.to);
+    if (ev.kind === 'invoice') {
+      if (!open.length) continue;
+      let left = amount;
+      let used = 0;
+      for (const c of open) {
+        const room = c.target - c.alloc;
+        if (room <= 0 || left <= 0) continue;
+        const take = Math.min(left, room);
+        c.alloc += take;
+        left -= take;
+        if (used > 0) c.carriedIn += take; // the balance of an invoice an earlier MKTG also counted
+        add(ev, c, take, used > 0);
+        const list = held.get(ev.number) || [];
+        list.push({ c, amount: take });
+        held.set(ev.number, list);
+        used += 1;
+      }
+      if (left > 0) open[open.length - 1].beyond += left;
+    } else {
+      // Take back from the invoice it refers to (latest MKTG first), else from what is open that day.
+      const from_ = held.get(ev.reference) ? [...held.get(ev.reference)].reverse() : open.filter((c) => c.alloc > 0).reverse().map((c) => ({ c, amount: c.alloc }));
+      let left = amount;
+      for (const h of from_) {
+        if (left <= 0) break;
+        const give = Math.min(left, h.amount, h.c.alloc);
+        if (give <= 0) continue;
+        h.c.alloc -= give;
+        h.amount -= give;
+        left -= give;
+        add(ev, h.c, -give, false);
+      }
+    }
+  }
+  return rows;
+}
+
+/** Work out every released cycle again and store it. */
+async function tieAll({ today = manilaDate(), now = new Date().toISOString() } = {}) {
+  const byZid = await openCyclesByClient(today);
+  const rows = [];
+  const cycles = [];
+  for (const [zid, list] of byZid) {
+    rows.push(...await fillClient(zid, list));
+    cycles.push(...list);
+  }
+  await db.transaction(async () => {
+    await db.prepare('DELETE FROM ma_target_allocations').run();
+    await db.prepare('DELETE FROM ma_target_cycles').run();
+    const ins = db.prepare(
+      `INSERT INTO ma_target_allocations (doc_type, doc_id, ma_id, customer_id, amount, doc_total, doc_number, reference_number, doc_date, salesperson, carried, computed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (doc_type, doc_id, ma_id, customer_id) DO UPDATE SET amount = ma_target_allocations.amount + EXCLUDED.amount`
+    );
+    for (const r of rows) {
+      await ins.run(r.doc_type, r.doc_id, r.ma_id, r.customer_id, fromCents(r.amount), fromCents(r.doc_total), r.doc_number, r.reference_number, r.doc_date, r.salesperson, r.carried, now);
+    }
+    const insC = db.prepare('INSERT INTO ma_target_cycles (ma_id, customer_id, counted, carried_in, beyond, computed_at) VALUES (?, ?, ?, ?, ?, ?)');
+    for (const c of cycles) await insC.run(c.maId, c.customerId, fromCents(c.alloc), fromCents(c.carriedIn), fromCents(c.beyond), now);
+  })();
   await linkOrders();
+}
+
+/** The GM order behind each counted invoice: by invoice number, SO number (split SOs too) or GM id. */
+async function linkOrders() {
+  await db.prepare(
+    `UPDATE ma_target_allocations a SET order_id = o.id, getmeds_order_id = o.getmeds_order_id FROM orders o
+      WHERE a.order_id IS NULL AND a.doc_type = 'invoice'
+        AND (o.zoho_invoice_number = a.doc_number OR o.zoho_so_number = a.reference_number OR o.getmeds_order_id = a.reference_number)`
+  ).run();
+  await db.prepare(
+    `UPDATE ma_target_allocations a SET order_id = o.id, getmeds_order_id = o.getmeds_order_id
+       FROM order_split_sales_orders s JOIN orders o ON o.id = s.order_id
+      WHERE a.order_id IS NULL AND a.doc_type = 'invoice' AND s.zoho_so_number = a.reference_number`
+  ).run();
 }
 
 // At most once a minute, one at a time (the pages and the daily alerts all call this first).
@@ -292,24 +338,22 @@ let tiedAt = 0;
 async function ensureTied() {
   if (tieRun) return tieRun;
   if (Date.now() - tiedAt < 60 * 1000) return undefined;
-  tieRun = tieAll().catch((err) => console.error(`[MA] Tying invoices to MKTGs failed: ${err.message}`))
+  tieRun = tieAll().catch((err) => console.error(`[MA] Counting client sales for MKTGs failed: ${err.message}`))
     .finally(() => { tiedAt = Date.now(); tieRun = null; });
   return tieRun;
 }
 
-/** What is tied to this cycle, with the current figures from Zoho's copy. */
+/** The parts of documents counted for this cycle (a carried part is the balance of an invoice an earlier MKTG also counted). */
 async function docsOf(maId, customerId) {
   const rows = await db.prepare(
-    `SELECT d.doc_type, d.doc_number, d.reference_number, d.getmeds_order_id, d.order_id, d.doc_date,
-            COALESCE(i.total, c.total) AS total, COALESCE(i.salesperson_name, c.salesperson_name) AS sp,
-            CASE WHEN d.doc_type = 'invoice' THEN (i.invoice_id IS NOT NULL AND ${LIVE('i')})
-                 ELSE (c.creditnote_id IS NOT NULL AND ${LIVE('c')}) END AS live
-       FROM ma_target_docs d
-       LEFT JOIN zoho_invoices i ON d.doc_type = 'invoice' AND i.invoice_id = d.doc_id
-       LEFT JOIN zoho_credit_notes c ON d.doc_type = 'credit_note' AND c.creditnote_id = d.doc_id
-      WHERE d.ma_id = ? AND d.customer_id = ? ORDER BY d.doc_date, d.doc_number`
+    `SELECT doc_type, doc_number, reference_number, getmeds_order_id, order_id, doc_date, amount, doc_total, salesperson AS sp, carried
+       FROM ma_target_allocations WHERE ma_id = ? AND customer_id = ? ORDER BY doc_date, doc_number`
   ).all(maId, customerId);
-  return rows.map((r) => ({ ...r, live: r.live === true || r.live === 1 || r.live === 't', cents: Math.round(Number(r.total || 0) * 100) }));
+  return rows.map((r) => ({ ...r, cents: cents(r.amount), totalCents: cents(r.doc_total), carried: r.carried === true || r.carried === 1 }));
+}
+
+async function cycleOf(maId, customerId) {
+  return db.prepare('SELECT carried_in, beyond FROM ma_target_cycles WHERE ma_id = ? AND customer_id = ?').get(maId, customerId);
 }
 
 /** The requester's own Zoho salesperson names (lower case), to tell their sales from others'. */
@@ -348,13 +392,12 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
       const to = t.commitment_date < today ? t.commitment_date : today;
       row.window_to = to;
       const docs = await docsOf(ma.id, t.customer_id);
+      const cyc = await cycleOf(ma.id, t.customer_id);
       let invoiced = 0; let credited = 0; let invoices = 0;
       const bySp = new Map();
       for (const d of docs) {
-        if (!d.live) continue;
-        const c = d.doc_type === 'invoice' ? d.cents : -d.cents;
-        if (d.doc_type === 'invoice') { invoiced += d.cents; invoices += 1; } else credited += d.cents;
-        bySp.set(d.sp || '', (bySp.get(d.sp || '') || 0) + c);
+        if (d.doc_type === 'invoice') { invoiced += d.cents; invoices += 1; } else credited += -d.cents;
+        bySp.set(d.sp || '', (bySp.get(d.sp || '') || 0) + d.cents);
       }
       const net = Math.max(0, invoiced - credited);
       const counted = Math.min(net, target);
@@ -367,10 +410,15 @@ async function progress(ma, { today = manilaDate(), only = null } = {}) {
         by_salesperson: by, by_requester: fromCents(Math.max(0, mine)), by_others: fromCents(Math.max(0, net - Math.max(0, mine))),
         achieved: fromCents(net), counted: fromCents(counted), remaining: fromCents(target - counted),
         pct: Math.round((net / target) * 1000) / 10,
-        // Each tied document: the invoice (or credit note), its Reference# and the GM order.
+        // Dec 11, 2026: the part of it that is the balance of invoices an earlier MKTG also counted,
+        // and the client's sales in this window beyond every open target.
+        carried_in: cyc ? fromCents(cents(cyc.carried_in)) : '0.00',
+        beyond_target: cyc ? fromCents(cents(cyc.beyond)) : '0.00',
+        // Each counted document: the invoice (or credit note), the part counted here, its Reference# and the GM order.
         docs: docs.map((d) => ({
           type: d.doc_type, number: d.doc_number, reference: d.reference_number, getmeds_order_id: d.getmeds_order_id,
-          order_id: d.order_id, date: d.doc_date, salesperson: d.sp || null, amount: fromCents(d.cents), counted: d.live
+          order_id: d.order_id, date: d.doc_date, salesperson: d.sp || null,
+          amount: fromCents(Math.abs(d.cents)), document_total: fromCents(d.totalCents), carried: d.carried, counted: true
         }))
       });
       if (net >= target) row.status = 'reached';

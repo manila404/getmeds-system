@@ -225,8 +225,9 @@ const ClientTargetsPage = () => {
       {howOpen && (
       <p className="text-xs text-ink-secondary mt-2 max-w-3xl rounded-lg bg-slate-50 border border-slate-200 p-3">
         Each tagged client against the amount and commitment date its MedRep committed to. Sales are the client&apos;s Zoho invoices,
-        less credit notes (VAT included), from the day Finance released the fund to the commitment date. Each invoice is tied to one MKTG
-        by its Reference# (SO / GM order), in date order until the target is reached; later invoices go to the client&apos;s next MKTG.
+        less credit notes (VAT included), from the day Finance released the fund to the commitment date. Invoices are matched by their
+        Reference# (SO / GM order) and counted in date order. When a client is on several MKTGs at once, the one released first fills
+        first, and the balance of the invoice that filled it goes on to the next, so overlapping MKTGs reach their goals together.
         A client counts only up to its own target, so one big buyer doesn&apos;t cover the others. A client is ready for another fund once
         it reaches its target.
       </p>
