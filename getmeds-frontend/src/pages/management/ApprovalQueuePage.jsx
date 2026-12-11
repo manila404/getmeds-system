@@ -63,11 +63,11 @@ function loadPrefs() {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}');
     return {
       sortOrder: SORT_OPTIONS.some((s) => s.key === raw.sortOrder) ? raw.sortOrder : 'oldest',
-      viewMode: ['cards', 'compact', 'kanban'].includes(raw.viewMode) ? raw.viewMode : 'cards',
+      viewMode: ['cards', 'compact', 'kanban'].includes(raw.viewMode) ? raw.viewMode : 'kanban',
       groupByDate: typeof raw.groupByDate === 'boolean' ? raw.groupByDate : true,
     };
   } catch {
-    return { sortOrder: 'oldest', viewMode: 'cards', groupByDate: true };
+    return { sortOrder: 'oldest', viewMode: 'kanban', groupByDate: true };
   }
 }
 
@@ -537,23 +537,23 @@ const ApprovalQueuePage = () => {
         </button>
       </div>
 
-      {/* Queue Pulse Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-2xs">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">Awaiting Approval</p>
+      {/* Queue Pulse Strip — clean hairline cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="bg-white rounded-xl border border-slate-200/85 px-3.5 py-2.5">
+          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">Awaiting Approval</p>
           <div className="flex items-baseline justify-between gap-2 mt-1">
-            <span className="text-2xl font-bold text-ink-primary">{orders.length}</span>
-            <span className="text-xs font-semibold text-ink-secondary">
+            <span className="text-xl font-bold text-slate-900 tabular-nums">{orders.length}</span>
+            <span className="text-xs font-medium text-slate-500 tabular-nums">
               ₱{queueStats.totalValue.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
             </span>
           </div>
         </div>
 
-        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-2xs">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">Oldest Waiting</p>
+        <div className="bg-white rounded-xl border border-slate-200/85 px-3.5 py-2.5">
+          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">Oldest Waiting</p>
           <div className="flex items-baseline justify-between gap-2 mt-1">
             <span
-              className={`text-2xl font-bold ${
+              className={`text-xl font-bold tabular-nums ${
                 queueStats.oldestHours >= 4
                   ? 'text-rose-600'
                   : queueStats.oldestHours >= 1
@@ -566,7 +566,7 @@ const ApprovalQueuePage = () => {
             {queueStats.oldestOrder && (
               <Link
                 to={`/orders/${queueStats.oldestOrder.id}`}
-                className="text-[11px] font-mono font-semibold text-getmeds-blue hover:underline truncate"
+                className="text-[11px] font-mono font-medium text-slate-600 hover:text-getmeds-blue hover:underline truncate"
               >
                 {queueStats.oldestOrder.getmeds_order_id}
               </Link>
@@ -577,75 +577,75 @@ const ApprovalQueuePage = () => {
         <button
           type="button"
           onClick={() => setAgedOnly((v) => !v)}
-          className={`text-left rounded-xl border px-4 py-3 shadow-2xs transition-all ${
+          className={`text-left rounded-xl border px-3.5 py-2.5 transition-all ${
             agedOnly
-              ? 'bg-rose-50 border-rose-300 ring-2 ring-rose-200'
-              : 'bg-white border-slate-200 hover:border-slate-300'
+              ? 'bg-rose-50/70 border-rose-300 ring-1 ring-rose-200'
+              : 'bg-white border-slate-200/85 hover:border-slate-300'
           }`}
         >
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary flex items-center gap-1">
+          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1">
             <Flame className={`w-3.5 h-3.5 ${queueStats.agedCount > 0 ? 'text-rose-500' : 'text-slate-400'}`} />
             Waiting 4h+
           </p>
           <div className="flex items-baseline justify-between gap-2 mt-1">
-            <span className={`text-2xl font-bold ${queueStats.agedCount > 0 ? 'text-rose-600' : 'text-ink-primary'}`}>
+            <span className={`text-xl font-bold tabular-nums ${queueStats.agedCount > 0 ? 'text-rose-600' : 'text-slate-900'}`}>
               {queueStats.agedCount}
             </span>
-            <span className="text-[11px] font-medium text-ink-secondary">
+            <span className="text-[11px] font-medium text-slate-400">
               {agedOnly ? 'Filter active' : 'Click to focus'}
             </span>
           </div>
         </button>
 
-        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 shadow-2xs">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-secondary">Workload Split</p>
+        <div className="bg-white rounded-xl border border-slate-200/85 px-3.5 py-2.5">
+          <p className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-500">Workload Split</p>
           <div className="flex items-center justify-between gap-2 mt-1.5">
             <button
               type="button"
               onClick={() => setCaterFilter((prev) => (prev === 'open' ? 'all' : 'open'))}
-              className={`text-xs font-semibold px-2 py-0.5 rounded-md border transition-colors ${
+              className={`text-xs font-medium px-2 py-0.5 rounded-md border transition-colors tabular-nums ${
                 caterFilter === 'open'
                   ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-slate-50 text-ink-primary border-slate-200 hover:bg-slate-100'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
               }`}
             >
-              Uncatered: {caterCounts.open}
+              Uncatered {caterCounts.open}
             </button>
             <button
               type="button"
               onClick={() => setCaterFilter((prev) => (prev === 'mine' ? 'all' : 'mine'))}
-              className={`text-xs font-semibold px-2 py-0.5 rounded-md border transition-colors ${
+              className={`text-xs font-medium px-2 py-0.5 rounded-md border transition-colors tabular-nums ${
                 caterFilter === 'mine'
                   ? 'bg-emerald-600 text-white border-emerald-600'
-                  : 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                  : 'bg-emerald-50/70 text-emerald-800 border-emerald-200/80 hover:bg-emerald-50'
               }`}
             >
-              Mine: {caterCounts.mine}
+              Mine {caterCounts.mine}
             </button>
           </div>
         </div>
       </div>
 
       {/* Main Queue Container */}
-      <div className="bg-white shadow-sm rounded-xl overflow-hidden border border-slate-200">
-        {/* Toolbar */}
-        <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/80 space-y-3">
+      <div className="bg-white rounded-xl overflow-hidden border border-slate-200/90 shadow-2xs">
+        {/* Toolbar — calm segmented controls matching Finance One */}
+        <div className="px-3 sm:px-4 py-2.5 border-b border-slate-200/80 bg-[#F8FAFC] space-y-2.5">
           {/* Row 1: Search + Sort + Group + View Toggle */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="relative flex-1 min-w-[210px] max-w-sm">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="relative flex-1 min-w-[200px] max-w-sm">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Filter by order #, customer, MedRep, division…"
-                className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-ink-primary placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-getmeds-blue/30 focus:border-getmeds-blue"
+                placeholder="Order #, customer, MedRep, division…"
+                className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200/90 bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-1 focus:ring-slate-400"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-ink-primary"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
                   aria-label="Clear search"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -655,13 +655,13 @@ const ApprovalQueuePage = () => {
 
             <div className="flex flex-wrap items-center gap-2">
               {/* Sort Order Control */}
-              <div className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1">
-                <ArrowUpDown className="w-3.5 h-3.5 text-getmeds-blue shrink-0" />
+              <label className="inline-flex items-center gap-1.5 text-slate-500">
+                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <select
                   aria-label="Sort approval queue"
                   value={sortOrder}
                   onChange={(e) => updatePref({ sortOrder: e.target.value })}
-                  className="text-xs font-semibold text-ink-primary bg-transparent focus:outline-none cursor-pointer pr-1"
+                  className="bg-white border border-slate-200/90 rounded-lg px-2 py-1 text-xs font-medium text-slate-700 focus:outline-none focus:ring-1 focus:ring-slate-400 cursor-pointer"
                 >
                   {SORT_OPTIONS.map((opt) => (
                     <option key={opt.key} value={opt.key}>
@@ -669,17 +669,17 @@ const ApprovalQueuePage = () => {
                     </option>
                   ))}
                 </select>
-              </div>
+              </label>
 
               {/* Group by Date Toggle */}
               {sortOrder !== 'highest' && viewMode !== 'kanban' && (
                 <button
                   type="button"
                   onClick={() => updatePref({ groupByDate: !groupByDate })}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors ${
                     groupByDate
-                      ? 'bg-sky-50 text-sky-900 border-sky-200'
-                      : 'bg-white text-ink-secondary border-slate-200 hover:bg-slate-50'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200/90 hover:text-slate-900'
                   }`}
                   title="Group orders by submission date"
                 >
@@ -689,12 +689,21 @@ const ApprovalQueuePage = () => {
               )}
 
               {/* View Mode Switch */}
-              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5" role="group" aria-label="View density">
+              <div className="inline-flex rounded-lg border border-slate-200/90 bg-white p-0.5 text-xs" role="group" aria-label="View density">
+                <button
+                  type="button"
+                  onClick={() => updatePref({ viewMode: 'kanban' })}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                    viewMode === 'kanban' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Columns3 className="w-3.5 h-3.5" /> Board
+                </button>
                 <button
                   type="button"
                   onClick={() => updatePref({ viewMode: 'cards' })}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    viewMode === 'cards' ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:text-ink-primary'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                    viewMode === 'cards' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <LayoutList className="w-3.5 h-3.5" /> Cards
@@ -702,68 +711,71 @@ const ApprovalQueuePage = () => {
                 <button
                   type="button"
                   onClick={() => updatePref({ viewMode: 'compact' })}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    viewMode === 'compact' ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:text-ink-primary'
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium transition-colors ${
+                    viewMode === 'compact' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   <Rows3 className="w-3.5 h-3.5" /> Compact
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updatePref({ viewMode: 'kanban' })}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
-                    viewMode === 'kanban' ? 'bg-slate-900 text-white' : 'text-ink-secondary hover:text-ink-primary'
-                  }`}
-                >
-                  <Columns3 className="w-3.5 h-3.5" /> Kanban
                 </button>
               </div>
             </div>
           </div>
 
-          {/* Row 2: Order Type & Catering Filter Pills */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200/70">
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by order classification">
+          {/* Row 2: Order Type & Catering Segmented Filters */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70">
+            <div className="inline-flex flex-wrap items-center rounded-lg bg-white border border-slate-200/90 p-0.5 text-xs" role="group" aria-label="Filter by order classification">
               {KIND_FILTERS.map((f) => {
                 const count = kindCounts[f.key] || 0;
                 if (f.key !== 'all' && count === 0 && kindFilter !== f.key) return null;
+                const active = kindFilter === f.key;
                 return (
                   <button
                     key={f.key}
                     type="button"
                     onClick={() => setKindFilter(f.key)}
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors ${
-                      kindFilter === f.key
-                        ? 'bg-getmeds-blue text-white border-getmeds-blue'
-                        : 'bg-white text-ink-secondary border-slate-200 hover:bg-slate-50'
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors tabular-nums ${
+                      active
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {f.label} <span className="opacity-80">({count})</span>
+                    {f.label}
+                    <span className={`ml-1 text-[11px] ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                      {count}
+                    </span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by Management catering">
-              {CATER_FILTERS.map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() => setCaterFilter(f.key)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold border transition-colors ${
-                    caterFilter === f.key
-                      ? 'bg-ink-primary text-white border-ink-primary'
-                      : 'bg-white text-ink-secondary border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  {f.label} <span className="opacity-75">({caterCounts[f.key]})</span>
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex flex-wrap items-center rounded-lg bg-white border border-slate-200/90 p-0.5 text-xs" role="group" aria-label="Filter by Management catering">
+                {CATER_FILTERS.map((f) => {
+                  const active = caterFilter === f.key;
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setCaterFilter(f.key)}
+                      className={`px-2.5 py-1 rounded-md font-medium transition-colors tabular-nums ${
+                        active
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {f.label}
+                      <span className={`ml-1 text-[11px] ${active ? 'text-slate-300' : 'text-slate-400'}`}>
+                        {caterCounts[f.key]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
               {hasActiveFilters && (
                 <button
                   type="button"
                   onClick={clearAllFilters}
-                  className="text-xs font-semibold text-getmeds-blue hover:underline ml-1"
+                  className="text-xs font-medium text-slate-600 hover:text-slate-900 underline underline-offset-2"
                 >
                   Reset
                 </button>
@@ -782,14 +794,30 @@ const ApprovalQueuePage = () => {
             orders={filteredOrders}
             activeHolds={activeHolds}
             userId={user?.id}
-            sortOrder={sortOrder}
             upNextOrderId={upNextOrderId}
             actionTarget={actionTarget}
             waitingHoursNum={waitingHoursNum}
             formatWaitLabel={formatWaitLabel}
-            waitTone={waitTone}
-            renderActionButtons={renderActionButtons}
             renderReasonBox={renderReasonBox}
+            onApprove={(order) => setApproving({ id: order.id, ref: order.getmeds_order_id })}
+            onSendBack={(order) => {
+              setActionTarget({ id: order.id, mode: 'send-back' });
+              setActionReason('');
+            }}
+            onReject={(order) => {
+              setActionTarget({ id: order.id, mode: 'reject' });
+              setActionReason('');
+            }}
+            onCater={(order) => caterMutation.mutate({ id: order.id })}
+            onReleaseCater={(order) => releaseCaterMutation.mutate({ id: order.id })}
+            approvingOrderId={approving?.id || null}
+            cateringOrderId={
+              caterMutation.isPending
+                ? caterMutation.variables?.id
+                : releaseCaterMutation.isPending
+                  ? releaseCaterMutation.variables?.id
+                  : null
+            }
             onMoveLane={(order, lane) => moveLaneMutation.mutate({ id: order.id, lane })}
             movingOrderId={moveLaneMutation.isPending ? moveLaneMutation.variables?.id : null}
           />
