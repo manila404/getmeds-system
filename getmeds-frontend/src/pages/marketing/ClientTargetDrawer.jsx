@@ -1,8 +1,10 @@
 import React, { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { X, ExternalLink } from 'lucide-react';
-import { peso, fmtDate, STATUS, REQUEST_TYPE_LABEL } from './maShared';
-import { TargetChip, CyclePill, TiedDocs } from './TargetClients';
+import { useQuery } from '@tanstack/react-query';
+import { X, ExternalLink, Loader2 } from 'lucide-react';
+import client from '../../api/client';
+import { peso, fmtDate, STATUS, REQUEST_TYPE_LABEL, errText } from './maShared';
+import { TargetChip, CyclePill } from './TargetClients';
 
 /**
  * Client targets (Dec 11, 2026): the side panel for one row (one client on one MKTG): who, which
@@ -23,6 +25,86 @@ const Section = ({ title, children }) => (
     <dl className="text-sm">{children}</dl>
   </section>
 );
+
+const INV_TONE = {
+  paid: 'bg-emerald-50 text-emerald-800 border-emerald-200', partially_paid: 'bg-sky-50 text-sky-800 border-sky-200',
+  overdue: 'bg-red-50 text-red-800 border-red-200', sent: 'bg-amber-50 text-amber-900 border-amber-200',
+  void: 'bg-slate-100 text-slate-500 border-slate-200', draft: 'bg-slate-100 text-slate-500 border-slate-200'
+};
+const Chip = ({ text, tone }) => <span className={`inline-block rounded-full border px-1.5 py-px text-[10px] font-semibold whitespace-nowrap ${tone || 'bg-slate-50 text-slate-600 border-slate-200'}`}>{text}</span>;
+const label = (s) => String(s || '').replace(/_/g, ' ');
+
+/**
+ * Dec 11, 2026: the client's invoices and GM orders around the activity, with date, amount and
+ * status, and for each invoice what counted here, for another MKTG, or why not.
+ */
+const Basis = ({ maId, customerId }) => {
+  const q = useQuery({
+    queryKey: ['marketing', 'client-activity', maId, customerId],
+    queryFn: () => client.get(`/api/marketing/client-targets/${maId}/${customerId}/activity`).then((res) => res.data?.data),
+    staleTime: 30_000
+  });
+  if (q.isLoading) return <p className="text-xs text-ink-secondary flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" />Loading invoices and orders…</p>;
+  if (q.isError) return <p className="text-xs text-red-700">{errText(q.error, 'Could not load the invoices and orders.')}</p>;
+  const d = q.data;
+  const invoiced = new Set((d.invoices || []).map((i) => i.order && i.order.id).filter(Boolean));
+  const openOrders = (d.orders || []).filter((o) => !invoiced.has(o.id));
+  return (
+    <div className="space-y-3 text-xs">
+      <p className="text-ink-secondary">
+        {fmtDate(d.range.from)} – {fmtDate(d.range.until)}.{' '}
+        {d.counting ? <>Counting here: <b className="text-ink-primary">{fmtDate(d.counting.from)} – {fmtDate(d.counting.to)}</b>.</> : 'Counting starts when the fund is released.'}
+        {!d.zoho_linked && ' This customer is not linked to Zoho, so its invoices cannot be found.'}
+      </p>
+      <div>
+        <p className="font-semibold text-ink-primary mb-1">Zoho invoices ({d.invoices.length})</p>
+        {d.invoices.length ? (
+          <div className="overflow-x-auto rounded-md border border-slate-200">
+            <table className="min-w-full">
+              <thead className="bg-slate-50 text-left text-ink-secondary">
+                <tr><th className="px-2 py-1 font-semibold">Date</th><th className="px-2 py-1 font-semibold">Invoice</th><th className="px-2 py-1 font-semibold">GM / SO</th><th className="px-2 py-1 font-semibold text-right">Amount</th><th className="px-2 py-1 font-semibold">Counted</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {d.invoices.map((i) => (
+                  <tr key={`${i.invoice_number}-${i.date}-${i.total}`} className="align-top">
+                    <td className="px-2 py-1 whitespace-nowrap">{fmtDate(i.date)}</td>
+                    <td className="px-2 py-1 whitespace-nowrap">{i.invoice_number || '—'}<div><Chip text={label(i.status)} tone={INV_TONE[String(i.status || '').toLowerCase()]} /></div></td>
+                    <td className="px-2 py-1 whitespace-nowrap">
+                      {i.order ? <Link to={`/orders/${i.order.id}`} className="text-getmeds-blue hover:underline">{i.order.getmeds_order_id}</Link> : <span className="text-ink-secondary">—</span>}
+                      {i.reference && <div className="text-ink-secondary">{i.reference}</div>}
+                    </td>
+                    <td className="px-2 py-1 text-right tabular-nums whitespace-nowrap">
+                      {peso(i.total)}
+                      {Number(i.balance) > 0 && Number(i.balance) < Number(i.total) && <div className="text-ink-secondary">balance {peso(i.balance)}</div>}
+                    </td>
+                    <td className="px-2 py-1">
+                      {i.counted_here != null && <div className="font-semibold text-emerald-800 whitespace-nowrap">{peso(i.counted_here)} here{i.carried ? ' (balance carried)' : ''}</div>}
+                      {i.elsewhere.map((e) => <div key={e.ma_id} className="whitespace-nowrap"><Link to={`/marketing/${e.ma_id}`} className="text-getmeds-blue hover:underline">{e.number}</Link> {peso(e.amount)}</div>)}
+                      {i.why && <div className="text-ink-secondary">{i.why}</div>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <p className="text-ink-secondary">No invoices in this period.</p>}
+      </div>
+      <div>
+        <p className="font-semibold text-ink-primary mb-1">GM orders not invoiced yet ({openOrders.length})</p>
+        {openOrders.length ? (
+          <ul className="divide-y divide-slate-100 rounded-md border border-slate-200">
+            {openOrders.map((o) => (
+              <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 px-2 py-1">
+                <span className="whitespace-nowrap">{fmtDate(o.date)} · <Link to={`/orders/${o.id}`} className="text-getmeds-blue hover:underline">{o.getmeds_order_id}</Link>{o.so_number ? <span className="text-ink-secondary"> · {o.so_number}</span> : ''}</span>
+                <span className="flex items-center gap-2"><Chip text={label(o.status)} /><span className="tabular-nums">{peso(o.total)}</span></span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-ink-secondary">None. Orders count once Zoho invoices them.</p>}
+      </div>
+    </div>
+  );
+};
 
 const ClientTargetDrawer = ({ row: r, teamLabel, onClose }) => {
   useEffect(() => {
@@ -112,11 +194,10 @@ const ClientTargetDrawer = ({ row: r, teamLabel, onClose }) => {
             </Section>
           )}
 
-          {(r.docs || []).length > 0 && (
-            <section className="border-t border-slate-100 pt-3">
-              <TiedDocs docs={r.docs} defaultOpen />
-            </section>
-          )}
+          <section className="border-t border-slate-100 pt-3">
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-ink-secondary mb-1">Invoices and GM orders</h3>
+            <Basis maId={r.ma_id} customerId={r.customer_id} />
+          </section>
 
           <Link to={`/marketing/${r.ma_id}`} className="inline-flex items-center gap-1 text-sm font-semibold text-getmeds-blue hover:underline">
             Open {r.number} <ExternalLink className="w-3.5 h-3.5" />

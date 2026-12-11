@@ -262,3 +262,16 @@ describe('grace period and counting dates (Dec 11, 2026)', () => {
     expect(kept[0]).toMatchObject({ target_amount: '5.00', count_until: '2027-01-01', range_note: 'n' });
   });
 });
+
+test("the basis behind a client's figure: its invoices with what counted here, elsewhere, or why not", async () => {
+  const admin = { ...(await db.prepare("SELECT id, name FROM users WHERE email = 'admin@getmeds.ph'").get()), role: 'admin' };
+  await targets.tieAll({ today: '2026-12-07' });
+  const act = await ma.clientActivity(admin, ma1, cA);
+  const by = Object.fromEntries(act.invoices.map((i) => [i.invoice_number || i.total, i]));
+  expect(by[`INV-A1-${stamp}`]).toMatchObject({ counted_here: '200000.00', date: '2026-11-10', total: '400000.00' });
+  const before = act.invoices.find((i) => i.total === '999999.00');
+  expect(before.why).toMatch(/^Before counting started/);
+  const voided = act.invoices.find((i) => i.status === 'void');
+  expect(voided.why).toMatch(/^Void/);
+  expect(act.counting).toMatchObject({ from: '2026-11-03' });
+});

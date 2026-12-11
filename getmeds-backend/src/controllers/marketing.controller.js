@@ -46,6 +46,8 @@ exports.setCommitmentMonths = wrap((req) => svc.setCommitmentMonths(req.user, bo
 // Dec 7, 2026: earlier unreached cycles of clients being tagged (a warning), and the tracker.
 exports.targetCheck = wrap((req) => svc.targetCheck(req.user, String(req.query.ids || '').split(',').map(Number).filter(Boolean), req.query.exclude));
 exports.clientTargets = wrap((req) => svc.clientTargets(req.user));
+// Dec 11, 2026: one client's invoices and GM orders behind its figure on an MKTG.
+exports.clientActivity = wrap((req) => svc.clientActivity(req.user, Number(req.params.maId), Number(req.params.customerId)));
 exports.list = wrap((req) => svc.list(req.user, { scope: String(req.query.scope || 'mine'), status: req.query.status }));
 exports.create = wrap((req) => svc.create(req.user, body(req)));
 exports.detail = wrap((req) => svc.detail(req.user, id(req)));

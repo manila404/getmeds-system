@@ -2221,6 +2221,82 @@ async function tellUsers(ma, userIds, subject, text) {
  * Dec 7, 2026: earlier cycles of these clients still not reached, for the form while tagging
  * (`exclude`: the MKTG being edited). A warning only.
  */
+/**
+ * Dec 11, 2026: the basis behind one client's figure on an MKTG (Client targets side panel): the
+ * client's Zoho invoices and Getmeds (GM) orders around the activity, each with its date, amount and
+ * status, and for each invoice whether it counted here, for another MKTG, or why not.
+ * From 30 days before the activity to the end of counting (or today); up to 100 of each.
+ */
+async function clientActivity(user, maId, customerId) {
+  const ma = await loadMa(maId);
+  await assertCanView(user, ma);
+  const tag = json(ma.target_customers, []).find((x) => Number(x.customer_id) === Number(customerId));
+  if (!tag) fail(404, 'NOT_FOUND', 'That client is not tagged on this MKTG.');
+  const cust = await db.prepare('SELECT id, name, zoho_contact_id FROM customers WHERE id = ?').get(customerId);
+  const [row] = (await targetsSvc.progress(ma, { only: [Number(customerId)] })).rows;
+  const today = manilaDate();
+  const from = targetsSvc.addDays(ma.start_date, -30) < (row && row.window_from ? row.window_from : '9999') ? targetsSvc.addDays(ma.start_date, -30) : row.window_from;
+  const until = row && row.window_end && row.window_end > today ? row.window_end : today;
+  const counting = row && row.window_from && row.window_end ? { from: row.window_from, to: row.window_end } : null;
+
+  const orders = await db.prepare(
+    `SELECT id, getmeds_order_id, status, total_amount, created_at, zoho_so_number, zoho_invoice_number
+       FROM orders WHERE customer_id = ? AND substr(created_at, 1, 10) >= ? AND substr(created_at, 1, 10) <= ?
+      ORDER BY created_at DESC LIMIT 100`
+  ).all(customerId, from, until);
+
+  let invoices = [];
+  if (cust && cust.zoho_contact_id) {
+    const inv = await db.prepare(
+      `SELECT invoice_id, invoice_number, reference_number, date, status, total, balance, salesperson_name, deleted_at
+         FROM zoho_invoices WHERE customer_id = ? AND date >= ? AND date <= ? ORDER BY date DESC, invoice_number DESC LIMIT 100`
+    ).all(cust.zoho_contact_id, from, until);
+    const ids = inv.map((i) => i.invoice_id);
+    const parts = ids.length ? await db.prepare(
+      `SELECT a.doc_id, a.ma_id, a.amount, a.carried, m.ma_number FROM ma_target_allocations a JOIN ma_requests m ON m.id = a.ma_id
+        WHERE a.doc_type = 'invoice' AND a.doc_id = ANY(?)`
+    ).all([ids]) : [];
+    const orderOf = new Map();
+    for (const o of await db.prepare(
+      `SELECT id, getmeds_order_id, zoho_so_number, zoho_invoice_number FROM orders WHERE customer_id = ? AND (zoho_invoice_number IS NOT NULL OR zoho_so_number IS NOT NULL)`
+    ).all(customerId)) {
+      if (o.zoho_invoice_number) orderOf.set(`i:${o.zoho_invoice_number}`, o);
+      if (o.zoho_so_number) orderOf.set(`s:${o.zoho_so_number}`, o);
+      orderOf.set(`g:${o.getmeds_order_id}`, o);
+    }
+    invoices = inv.map((i) => {
+      const mine = parts.filter((p) => p.doc_id === i.invoice_id);
+      const here = mine.find((p) => p.ma_id === ma.id);
+      const elsewhere = mine.filter((p) => p.ma_id !== ma.id).map((p) => ({ number: mktgNo(p.ma_number), ma_id: p.ma_id, amount: Number(p.amount).toFixed(2) }));
+      const st = String(i.status || '').toLowerCase();
+      let why = null;
+      if (!here) {
+        if (i.deleted_at || ['draft', 'void'].includes(st)) why = st === 'draft' ? 'Draft in Zoho: not counted' : 'Void or deleted in Zoho: not counted';
+        else if (!counting) why = 'Counting starts when the fund is released';
+        else if (i.date < counting.from) why = `Before counting started (${counting.from})`;
+        else if (i.date > counting.to) why = `After counting ended (${counting.to})`;
+        else if (elsewhere.length) why = 'Counted for another MKTG of this client';
+        else if (row && row.status === 'reached') why = 'This MKTG was already full';
+        else why = 'Not counted';
+      }
+      const o = orderOf.get(`i:${i.invoice_number}`) || orderOf.get(`s:${i.reference_number}`) || orderOf.get(`g:${i.reference_number}`) || null;
+      return {
+        invoice_number: i.invoice_number, date: i.date, status: i.status, total: Number(i.total).toFixed(2), balance: Number(i.balance).toFixed(2),
+        reference: i.reference_number, salesperson: i.salesperson_name, order: o ? { id: o.id, getmeds_order_id: o.getmeds_order_id } : null,
+        counted_here: here ? Number(here.amount).toFixed(2) : null, carried: here ? Boolean(here.carried) : false, elsewhere, why
+      };
+    });
+  }
+  return {
+    range: { from, until }, counting, zoho_linked: Boolean(cust && cust.zoho_contact_id),
+    invoices,
+    orders: orders.map((o) => ({
+      id: o.id, getmeds_order_id: o.getmeds_order_id, status: o.status, total: Number(o.total_amount || 0).toFixed(2),
+      date: String(o.created_at || '').slice(0, 10), so_number: o.zoho_so_number, invoice_number: o.zoho_invoice_number
+    }))
+  };
+}
+
 async function targetCheck(user, customerIds, exclude) {
   const ex = Number(exclude) || null;
   return targetsSvc.openCycles(customerIds, { excludeMaId: ex, beforeMaId: ex });
@@ -2406,6 +2482,6 @@ module.exports = {
   uploadUrl, attachFile, fileUrl, deleteFile,
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
-  runReminders, rerouteOpen, scheduleReroute, setTargets, setTargetRange, headEdit, setTeamDepartment, targetCheck, clientTargets, commitmentSettings, setCommitmentMonths,
+  runReminders, rerouteOpen, scheduleReroute, setTargets, setTargetRange, headEdit, setTeamDepartment, targetCheck, clientTargets, clientActivity, commitmentSettings, setCommitmentMonths,
   mktgNo, liqNo, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };
