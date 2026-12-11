@@ -821,7 +821,7 @@ const ApprovalQueuePage = () => {
               setActionTarget({ id: order.id, mode: 'reject' });
               setActionReason('');
             }}
-            onCater={(order) => caterMutation.mutate({ id: order.id })}
+            onCater={(order, opts) => caterMutation.mutate({ id: order.id, ...(opts || {}) })}
             onReleaseCater={(order) => releaseCaterMutation.mutate({ id: order.id })}
             approvingOrderId={approving?.id || null}
             cateringOrderId={

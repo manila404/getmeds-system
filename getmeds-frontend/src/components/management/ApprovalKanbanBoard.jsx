@@ -373,15 +373,30 @@ const ApprovalKanbanBoard = ({
                             ) : (
                               <div className="flex items-center justify-between gap-1.5">
                                 <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    disabled={approveBusy}
-                                    onClick={() => onApprove(order)}
-                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-semibold transition-colors disabled:opacity-50"
-                                  >
-                                    <ShieldCheck className="w-3 h-3" />
-                                    {approveBusy ? 'Syncing…' : 'Approve'}
-                                  </button>
+                                  {/* Dec 11, 2026: Approve only on an order you catered; otherwise
+                                      "Cater & review" claims it and opens the whole order first. */}
+                                  {cateredByMe ? (
+                                    <button
+                                      type="button"
+                                      disabled={approveBusy}
+                                      onClick={() => onApprove(order)}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-semibold transition-colors disabled:opacity-50"
+                                    >
+                                      <ShieldCheck className="w-3 h-3" />
+                                      {approveBusy ? 'Syncing…' : 'Approve'}
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={caterBusy}
+                                      onClick={() => onCater(order, { open: true })}
+                                      title={cateredByOther ? `Take over from ${mc.by} and open the order to review it` : 'Tag as yours and open the order to review it'}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-sky-600 hover:bg-sky-700 text-white text-[10.5px] font-semibold transition-colors disabled:opacity-50"
+                                    >
+                                      <UserCheck className="w-3 h-3" />
+                                      {caterBusy ? 'Opening…' : cateredByOther ? 'Take over & review' : 'Cater & review'}
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     disabled={approveBusy}
@@ -404,7 +419,7 @@ const ApprovalKanbanBoard = ({
                                 </div>
 
                                 <div className="flex items-center gap-1">
-                                  {cateredByMe ? (
+                                  {cateredByMe && (
                                     <button
                                       type="button"
                                       disabled={caterBusy}
@@ -414,21 +429,6 @@ const ApprovalKanbanBoard = ({
                                     >
                                       <UserMinus className="w-3 h-3" />
                                       <span>Release</span>
-                                    </button>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={caterBusy}
-                                      onClick={() => onCater(order)}
-                                      title={cateredByOther ? `Take over from ${mc.by}` : 'Tag as catered by you'}
-                                      className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10.5px] font-medium transition-colors disabled:opacity-50 ${
-                                        cateredByOther
-                                          ? 'text-indigo-700 hover:bg-indigo-50'
-                                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                                      }`}
-                                    >
-                                      <UserCheck className="w-3 h-3" />
-                                      <span>{cateredByOther ? 'Take' : 'Cater'}</span>
                                     </button>
                                   )}
 
