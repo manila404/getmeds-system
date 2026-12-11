@@ -125,7 +125,7 @@ const JournalFormBody = ({ title, reference, notes, defaults, onSubmit, busy, su
       <dl className="mt-2 grid sm:grid-cols-3 gap-x-4 gap-y-1 text-xs">
         <div><dt className="text-ink-secondary">Journal#</dt><dd className="font-semibold">Zoho's next number</dd></div>
         <div><dt className="text-ink-secondary">Reference#</dt><dd className="font-semibold">{reference}</dd></div>
-        <div className="sm:col-span-3"><dt className="text-ink-secondary">Notes</dt><dd>{notes}</dd></div>
+        <div className="sm:col-span-3"><dt className="text-ink-secondary">Notes</dt><dd className="whitespace-pre-line">{notes}</dd></div>
       </dl>
 
       <div className="mt-3 grid sm:grid-cols-4 gap-3">

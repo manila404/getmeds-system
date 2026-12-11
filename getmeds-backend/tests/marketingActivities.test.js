@@ -1167,3 +1167,20 @@ test('journal notes: the description, then the person in charge; a long descript
   expect(long.endsWith('… - Paolo Paradero')).toBe(true);
   expect(svc2.journalNotes({ title: 'T', description: 'Only text', personnel_in_charge: '' })).toBe('T\nOnly text');
 });
+
+// Dec 11, 2026: the journal's PIC starts on the requester's Zoho salesperson when it is a PIC choice.
+test('suggested PIC: the requester’s Zoho salesperson when it is one of the PIC choices, else none', async () => {
+  const svc2 = require('../src/services/marketingActivityService');
+  const C = require('../src/constants/marketingActivities');
+  const db2 = require('../src/db/database');
+  const pick = C.PICS[0];
+  const u = await db2.prepare("SELECT id, salesperson FROM users WHERE email = 'medrep2@getmeds.ph'").get();
+  try {
+    await db2.prepare('UPDATE users SET salesperson = ? WHERE id = ?').run(`  ${pick.toLowerCase()} `, u.id);
+    expect(await svc2.suggestedPic({ requester_id: u.id })).toBe(pick);
+    await db2.prepare('UPDATE users SET salesperson = ? WHERE id = ?').run('NOT | A PIC', u.id);
+    expect(await svc2.suggestedPic({ requester_id: u.id })).toBeNull();
+  } finally {
+    await db2.prepare('UPDATE users SET salesperson = ? WHERE id = ?').run(u.salesperson, u.id);
+  }
+});

@@ -515,6 +515,9 @@ async function detail(user, id) {
       set_target_range: await canSetTargetRange(user, ma)
     },
     romi: await romiFor(ma, liq, level),
+    // Dec 11, 2026: the PIC Finance's journal form starts on (the requester's Zoho salesperson).
+    suggested_pic: FINANCE.includes(r) ? (ma.pic || await suggestedPic(ma)) : null,
+    journal_notes: FINANCE.includes(r) ? journalNotes(ma) : null,
     // Dec 7, 2026: each tagged client against its own target and commitment date, and the earlier
     // cycles of these clients still not reached (a warning for the approvers, never a block).
     client_targets: await targetsSvc.progress(ma),
@@ -1970,6 +1973,25 @@ async function returnLiquidation(user, id, note) {
 
 /** Validate Finance's journal input and build the Zoho payload. */
 /**
+ * Dec 11, 2026: the journal's PIC, filled in for Finance: the requester's Zoho salesperson name
+ * (their primary one first, as on the order form), when it is one of the PIC choices in Zoho.
+ * Finance can pick another. Null when none matches.
+ */
+async function suggestedPic(ma) {
+  const norm = (s) => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  let pics = [];
+  try { pics = (await journalFields()).pics || []; } catch { return null; }
+  const byName = new Map(pics.map((p) => [norm(p), p]));
+  const u = await db.prepare('SELECT salesperson FROM users WHERE id = ?').get(ma.requester_id);
+  const names = [u && u.salesperson, ...(await db.prepare('SELECT salesperson FROM user_salespersons WHERE user_id = ? ORDER BY is_primary DESC, id').all(ma.requester_id)).map((r) => r.salesperson)];
+  for (const n of names) {
+    const hit = byName.get(norm(n));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
  * Dec 11, 2026: the Zoho journal's Notes: the MKTG's description, then " - " and the person in
  * charge, automatically. Zoho holds NOTES_MAX characters: the description is shortened (…) if the
  * two together would not fit, so the person in charge is never cut off.
@@ -2537,5 +2559,5 @@ module.exports = {
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
   runReminders, rerouteOpen, scheduleReroute, setTargets, setTargetRange, headEdit, setTeamDepartment, targetCheck, clientTargets, clientActivity, commitmentSettings, setCommitmentMonths,
-  mktgNo, liqNo, journalNotes, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
+  mktgNo, liqNo, journalNotes, suggestedPic, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

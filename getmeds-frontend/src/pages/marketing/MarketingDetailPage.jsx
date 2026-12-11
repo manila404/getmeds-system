@@ -600,8 +600,8 @@ const MarketingDetailPage = () => {
                   posted={postAdvance.isSuccess}
                   title={`Release and post the advance (${ma.number})`}
                   reference={ma.number}
-                  notes={ma.description}
-                  defaults={{ department: ma.department, amount: ma.total_requested, suggest: advanceLines(ma.total_requested) }}
+                  notes={data.journal_notes || ma.description}
+                  defaults={{ department: ma.department, pic: data.suggested_pic || '', amount: ma.total_requested, suggest: advanceLines(ma.total_requested) }}
                   busy={postAdvance.isPending}
                   submitLabel="Post to Zoho Books"
                   onSubmit={(b) => postAdvance.mutate(b)}
@@ -673,9 +673,9 @@ const MarketingDetailPage = () => {
                       posted={postLiq.isSuccess}
                       title={`Post the liquidation (${ma.liquidation_number})`}
                       reference={ma.liquidation_number}
-                      notes={ma.description}
+                      notes={data.journal_notes || ma.description}
                       defaults={{
-                        department: ma.department, company: ma.company, pic: ma.pic, amount: liquidation?.amount_spent,
+                        department: ma.department, company: ma.company, pic: ma.pic || data.suggested_pic || '', amount: liquidation?.amount_spent,
                         suggest: liquidationLines(ma.advance_lines, ma.advance_amount, liquidation?.amount_spent)
                       }}
                       busy={postLiq.isPending}
