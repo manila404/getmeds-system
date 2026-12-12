@@ -213,8 +213,10 @@ const parseItemsSummary = (text) => String(text || '').split(/,\s(?=\d+x\s)/).ma
   const m = part.trim().match(/^(\d+(?:\.\d+)?)x\s(.+?)(?:\s@\s₱([\d.]+))?$/);
   return m ? { name: m[2].trim(), qty: Number(m[1]), price: m[3] != null ? Number(m[3]) : null, tax: null } : null;
 }).filter(Boolean);
-const lineLabel = (l) => [`Qty ${l.qty}`, l.price != null ? priceText(l.price) : null, l.tax != null ? `Tax ${l.tax}%` : null].filter(Boolean).join(' · ');
-const sameLine = (a, b) => a.qty === b.qty && (a.price ?? null) === (b.price ?? null) && (a.tax ?? null) === (b.tax ?? null);
+const lineLabel = (l, showFrom = false) => [`Qty ${l.qty}`, l.price != null ? priceText(l.price) : null, l.tax != null ? `Tax ${l.tax}%` : null, showFrom && l.from ? `Invoice: ${l.from}` : null].filter(Boolean).join(' · ');
+// Dec 12, 2026: `from` (invoicing company) counts too, when both sides have it.
+const sameFrom = (a, b) => !(a.from && b.from) || a.from === b.from;
+const sameLine = (a, b) => a.qty === b.qty && (a.price ?? null) === (b.price ?? null) && (a.tax ?? null) === (b.tax ?? null) && sameFrom(a, b);
 function diffItemLines(before, after) {
   const queue = new Map();
   for (const l of before) { if (!queue.has(l.name)) queue.set(l.name, []); queue.get(l.name).push(l); }
@@ -222,7 +224,10 @@ function diffItemLines(before, after) {
   for (const b of after) {
     const a = (queue.get(b.name) || []).shift();
     if (!a) rows.push({ name: b.name, from: null, to: lineLabel(b) });
-    else if (!sameLine(a, b)) rows.push({ name: b.name, from: lineLabel(a), to: lineLabel(b) });
+    else if (!sameLine(a, b)) {
+      const moved = !sameFrom(a, b);
+      rows.push({ name: b.name, from: lineLabel(a, moved), to: lineLabel(b, moved) });
+    }
   }
   for (const a of [...queue.values()].flat()) rows.push({ name: a.name, from: lineLabel(a), to: null });
   return rows;

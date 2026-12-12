@@ -879,13 +879,17 @@ const OrderDetailPage = () => {
   // Sep 19, 2026: a one-line description of a line item's numbers, shared by
   // both sides of the Items diff below so "before" and "after" are always
   // built the exact same way and a real change can't hide behind formatting.
-  const describeDraftLine = ({ quantity, rate, discount, tax_percent, price_remark, warehouse_name }) => {
+  // Dec 12, 2026: the line's Invoicing From is part of it too — moving a line
+  // to the split company (e.g. AbiraGet to 2mg Incorporated) said "No changes
+  // to save" and was never sent.
+  const describeDraftLine = ({ quantity, rate, discount, tax_percent, price_remark, warehouse_name, invoicing_from }) => {
     const qty = quantity ?? 0;
     const price = Number(rate) || 0;
     const disc = Number(discount) || 0;
     const tax = tax_percent != null && tax_percent !== '' ? `${tax_percent}%` : 'none';
     const remark = (price_remark || '').trim();
-    return `Qty ${qty} · ₱${price.toFixed(2)}${disc ? ` · -₱${disc.toFixed(2)} disc` : ''} · Tax ${tax}${warehouse_name ? ` · ${warehouse_name}` : ''}${remark ? ` · “${remark}”` : ''}`;
+    const from = invoicing_from || data?.data?.order?.invoicing_from || '';
+    return `Qty ${qty} · ₱${price.toFixed(2)}${disc ? ` · -₱${disc.toFixed(2)} disc` : ''} · Tax ${tax}${warehouse_name ? ` · ${warehouse_name}` : ''}${from ? ` · Invoice: ${from}` : ''}${remark ? ` · “${remark}”` : ''}`;
   };
 
   const diffOrderItems = () => {
@@ -910,7 +914,7 @@ const OrderDetailPage = () => {
       }
       const before = describeDraftLine({
         quantity: orig.quantity, rate: orig.unit_price, discount: orig.discount_amount,
-        tax_percent: orig.tax_percent, price_remark: orig.price_remark, warehouse_name: orig.fulfil_warehouse_name
+        tax_percent: orig.tax_percent, price_remark: orig.price_remark, warehouse_name: orig.fulfil_warehouse_name, invoicing_from: orig.invoicing_from
       });
       if (before !== after) changes.push({ label: name, before, after });
     }
@@ -919,7 +923,7 @@ const OrderDetailPage = () => {
         label: `${orig.product_name} — removed`,
         before: describeDraftLine({
           quantity: orig.quantity, rate: orig.unit_price, discount: orig.discount_amount,
-          tax_percent: orig.tax_percent, price_remark: orig.price_remark, warehouse_name: orig.fulfil_warehouse_name
+          tax_percent: orig.tax_percent, price_remark: orig.price_remark, warehouse_name: orig.fulfil_warehouse_name, invoicing_from: orig.invoicing_from
         }),
         after: '—'
       });
