@@ -442,6 +442,7 @@ const DispatchQueuePage = () => {
           onClose={() => setViewing(null)}
           sideBySide={Boolean(fulfillOrder)}
           footer={<DeliveryActions {...actionProps(viewingNow)} />}
+          conversation
         />
       )}
       {confirmFor && (

@@ -287,7 +287,71 @@ const RoleTag = ({ role }) => (role ? (
   </span>
 ) : null);
 
-const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
+// Dec 12, 2026: what Management chose at approval — the warehouse, and any
+// lines it cannot fill that they acknowledged. New approvals carry it in
+// metadata; older ones only in the note ("… Warehouse: X (short on A, B;
+// acknowledged).").
+export const approvalStock = (e) => {
+  if (!e || e.event_type !== 'MANAGEMENT_APPROVED') return null;
+  const meta = parseMeta(e.metadata);
+  if (meta.warehouse_name) {
+    return { warehouse: meta.warehouse_name, short: Array.isArray(meta.short_stock) ? meta.short_stock : [] };
+  }
+  const m = String(e.notes || '').match(/Warehouse:\s*(.+?)(?:\s*\(short on (.+?); acknowledged\))?\.?\s*$/);
+  if (!m) return null;
+  return { warehouse: m[1].trim(), short: m[2] ? m[2].split(/,\s*/).map((name) => ({ name })) : [] };
+};
+
+// The latest approval that went ahead with short stock, if any.
+export const shortStockApproval = (events = []) => {
+  const last = [...events].reverse().find((e) => e.event_type === 'MANAGEMENT_APPROVED');
+  const info = approvalStock(last);
+  return info && info.short.length ? { ...info, by: last.actor_name, at: last.created_at } : null;
+};
+
+export const conversationCount = (events = []) => events.filter((e) => KIND_OF[e.event_type]).length;
+
+const ApprovedCard = ({ e }) => {
+  const info = approvalStock(e);
+  const short = info ? info.short : [];
+  return (
+    <div className={`rounded-lg border px-3 py-2 text-xs ${short.length ? 'border-amber-300 bg-amber-50' : 'border-emerald-200 bg-emerald-50/60'}`}>
+      <p className="flex items-center gap-1 font-semibold text-emerald-800">
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> Approved by Management
+        <span className="font-normal text-emerald-900/70">· sent to Zoho</span>
+      </p>
+      {info && (
+        <p className="mt-1 text-ink-primary">
+          Send from: <span className="font-semibold">{info.warehouse}</span>
+        </p>
+      )}
+      {short.length > 0 && (
+        <div className="mt-1.5 rounded-md border border-amber-300 bg-white/70 px-2 py-1.5">
+          <p className="flex items-center gap-1 font-semibold text-amber-900">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            Short stock, approved anyway
+          </p>
+          <ul className="mt-1 space-y-0.5 text-amber-950">
+            {short.map((l) => (
+              <li key={l.name} className="flex justify-between gap-2">
+                <span className="font-medium">{l.name}</span>
+                {Number(l.short_by) > 0 && (
+                  <span className="shrink-0 font-semibold text-red-700">
+                    short by {Number(l.short_by).toLocaleString()}{Number(l.needed) ? ` of ${Number(l.needed).toLocaleString()}` : ''}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11px] text-amber-900/80">Dispatch: check stock or transfer it in before filling these lines.</p>
+        </div>
+      )}
+      <p className="mt-1 text-[10px] text-ink-secondary">{e.actor_name || 'Management'} · {formatPHT(e.created_at, 'timeline')}</p>
+    </div>
+  );
+};
+
+const OrderThreadPanel = ({ order, events = [], user, canActOnOrder, className = null, onClose = null }) => {
   const qc = useQueryClient();
   const [text, setText] = useState('');
   const [files, setFiles] = useState([]);
@@ -371,6 +435,8 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
       qc.invalidateQueries({ queryKey: ['order', String(order.id)] });
       qc.invalidateQueries({ queryKey: ['order'] });
       qc.invalidateQueries({ queryKey: ['order-attachments', String(order.id)] });
+      // The Dispatch / Finance order pop-up reads the order from here.
+      qc.invalidateQueries({ queryKey: ['finance-order-detail', order.id] });
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || err.message || 'Could not send.', { duration: 8000 }),
   });
@@ -397,11 +463,16 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
   };
 
   return (
-    <aside className="bg-white shadow rounded-lg flex flex-col lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)] mt-6 lg:mt-0">
+    <aside className={className || 'bg-white shadow rounded-lg flex flex-col lg:sticky lg:top-4 lg:max-h-[calc(100vh-6rem)] mt-6 lg:mt-0'}>
       <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2">
         <MessageSquare className="w-4 h-4 text-getmeds-blue" />
         <h3 className="text-sm font-semibold text-ink-primary">Conversation</h3>
         <span className="text-xs text-ink-secondary">({entries.length})</span>
+        {onClose && (
+          <button type="button" onClick={onClose} title="Close" className="ml-auto text-ink-secondary hover:text-ink-primary">
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {openHold && (
@@ -476,6 +547,7 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder }) => {
         {entries.map((e) => {
           if (e.event_type === 'ORDER_DETAILS_EDITED' || e.event_type === 'ZOHO_SO_EDITED') return <DetailsChange key={e.id} e={e} />;
           if (e.event_type === 'ORDER_ITEMS_EDITED') return <ItemsChange key={e.id} e={e} />;
+          if (e.event_type === 'MANAGEMENT_APPROVED' && approvalStock(e)) return <ApprovedCard key={e.id} e={e} />;
           if (e.kind === 'dispatch' || e.kind === 'file' || e.kind === 'resolved' || e.kind === 'update') {
             const Icon = e.kind === 'dispatch' ? Truck : e.kind === 'file' ? FileText : e.kind === 'update' ? Pencil : CheckCircle2;
             const tone = e.kind === 'resolved' ? 'text-emerald-700' : 'text-ink-secondary';

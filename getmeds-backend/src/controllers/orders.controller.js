@@ -3973,6 +3973,7 @@ exports.approve = async (req, res, next) => {
     // Without a warehouse_id this is exactly the approval it always was.
     const wantedWarehouse = String((req.body || {}).warehouse_id || '').trim();
     let warehouseNote = '';
+    let approvalMeta = null;
     if (wantedWarehouse) {
       const check = await stockCheckService.checkOrderStock(order.id, wantedWarehouse);
       if (!check.available) {
@@ -4000,6 +4001,13 @@ exports.approve = async (req, res, next) => {
       order.fulfil_warehouse_id = chosen.id;
       order.fulfil_warehouse_name = chosen.name;
       warehouseNote = ` Warehouse: ${chosen.name}` + (shortLines.length ? ` (short on ${shortLines.map((l) => l.name).join(', ')}; acknowledged).` : '.');
+      // Dec 12, 2026: kept on the event too, so the Conversation (and Dispatch,
+      // who fills the order) shows the warehouse and the short lines plainly.
+      approvalMeta = {
+        warehouse_id: chosen.id,
+        warehouse_name: chosen.name,
+        short_stock: shortLines.map((l) => ({ name: l.name, sku: l.sku || null, needed: l.needed_total, short_by: l.short_by }))
+      };
     }
 
     // Logged BEFORE the Zoho-sync pipeline runs, and separately from its own
@@ -4014,7 +4022,8 @@ exports.approve = async (req, res, next) => {
       newStatus: order.status,
       actorId: approver.id,
       actorName: approver.name,
-      notes: 'Approved by Management — syncing to Zoho.' + warehouseNote
+      notes: 'Approved by Management — syncing to Zoho.' + warehouseNote,
+      ...(approvalMeta ? { metadata: approvalMeta } : {})
     });
 
     const pipelineActor = { id: order.medrep_id, name: order.medrep_name };

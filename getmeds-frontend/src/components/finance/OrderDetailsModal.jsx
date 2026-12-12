@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { HOLD_FIELDS, HOLD_OTHER, HOLD_ATTACHMENTS } from '../../constants/holdItems';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { X, FileText, ExternalLink, Paperclip, AlertTriangle, Loader2, ShieldCheck, XCircle, Download, ChevronDown, RotateCcw, Pill, Printer } from 'lucide-react';
+import { X, FileText, ExternalLink, Paperclip, AlertTriangle, Loader2, ShieldCheck, XCircle, Download, ChevronDown, RotateCcw, Pill, Printer, MessageSquare } from 'lucide-react';
 import client from '../../api/client';
 import { fetchAndPrintSalesOrder } from '../../utils/printSalesOrder';
 import { useAuth } from '../../hooks/useAuth';
@@ -14,6 +14,7 @@ import { uploadOrderAttachment } from '../../utils/attachmentUpload';
 import HoldProofField from './HoldProofField';
 import HoldEvidence, { evidenceOf } from '../orders/HoldEvidence';
 import Lightbox from '../orders/AttachmentLightbox';
+import OrderThreadPanel, { conversationCount, shortStockApproval } from '../orders/OrderThreadPanel';
 
 /**
  * Sep 28, 2026: the little status line under a file's name — a proof of
@@ -460,7 +461,12 @@ const HoldItemPicker = ({ selected, onToggle, disabled }) => {
   );
 };
 
-const OrderDetailsModal = ({ orderId, onClose, onConfirm, onReject, onReopen = null, onOpenConfirm = null, confirming, workflowV2 = false, footer = null, sideBySide = false }) => {
+const OrderDetailsModal = ({ orderId, onClose, onConfirm, onReject, onReopen = null, onOpenConfirm = null, confirming, workflowV2 = false, footer = null, sideBySide = false, conversation = false }) => {
+  // Dec 12, 2026: Dispatch works from this pop-up, not the order page, so it
+  // never saw the order's Conversation (e.g. Management approving with short
+  // stock). `conversation` adds a chat bubble that opens it here.
+  const { user: me } = useAuth();
+  const [chatOpen, setChatOpen] = useState(false);
   const detail = useQuery({
     queryKey: ['finance-order-detail', orderId],
     queryFn: () => client.get(`/api/orders/${orderId}`).then((r) => r.data),
@@ -517,6 +523,10 @@ const OrderDetailsModal = ({ orderId, onClose, onConfirm, onReject, onReopen = n
   // something downstream, so it is the only case worth calling out. Elsewhere
   // a missing file is a normal, allowed state — see paymentProof.controller.js
   // on why the proof is a soft gate.
+  const allEvents = detail.data?.data?.events || [];
+  const chatCount = conversation ? conversationCount(allEvents) : 0;
+  const shortApproval = conversation ? shortStockApproval(allEvents) : null;
+
   const isHospital = Boolean(order?.intake_hospital);
   const missing = isHospital
     ? HOSPITAL_REQUIRED_TYPES.filter((t) => !attachments.some((a) => a.file_type === t))
@@ -634,6 +644,21 @@ const OrderDetailsModal = ({ orderId, onClose, onConfirm, onReject, onReopen = n
           </div>
         ) : (
           <div className="px-5 py-4 space-y-4">
+            {shortApproval && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950">
+                <p className="flex items-center gap-1 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Approved with short stock: {shortApproval.warehouse}
+                </p>
+                <p className="mt-0.5">
+                  {shortApproval.short.map((l) => (Number(l.short_by) > 0 ? `${l.name} (short by ${Number(l.short_by).toLocaleString()})` : l.name)).join(', ')}
+                  {' '}· acknowledged by {shortApproval.by || 'Management'}, {formatPHT(shortApproval.at, 'timeline')}.
+                </p>
+                <button type="button" onClick={() => setChatOpen(true)} className="mt-1 font-semibold text-getmeds-blue-dark underline underline-offset-2">
+                  Open the conversation
+                </button>
+              </div>
+            )}
             {holdActivity.length > 0 && (
               <div className="border border-slate-200 rounded-lg overflow-hidden">
                 <div className="px-3 py-2 bg-slate-50 border-b border-slate-200">
@@ -1077,6 +1102,33 @@ const OrderDetailsModal = ({ orderId, onClose, onConfirm, onReject, onReopen = n
             )}
           </div>
         </div>
+        {conversation && order && (
+          <>
+            {chatOpen && (
+              <OrderThreadPanel
+                order={order}
+                events={allEvents}
+                user={me}
+                canActOnOrder={false}
+                onClose={() => setChatOpen(false)}
+                className="absolute right-4 bottom-36 z-10 w-[min(380px,calc(100%-2rem))] h-[min(560px,calc(100%-11rem))] bg-white rounded-xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden"
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => setChatOpen((v) => !v)}
+              title={chatOpen ? 'Close the conversation' : 'Open the conversation'}
+              className={`absolute right-5 bottom-20 z-10 w-12 h-12 rounded-full shadow-lg flex items-center justify-center text-white hover:opacity-90 ${shortApproval ? 'bg-amber-500' : 'bg-getmeds-blue'}`}
+            >
+              {chatOpen ? <X className="w-5 h-5" /> : <MessageSquare className="w-5 h-5" />}
+              {!chatOpen && chatCount > 0 && (
+                <span className={`absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full text-[11px] font-bold flex items-center justify-center border-2 border-white ${shortApproval ? 'bg-red-600' : 'bg-red-500'}`}>
+                  {chatCount}
+                </span>
+              )}
+            </button>
+          </>
+        )}
       </div>
       <Lightbox attachment={lightbox} onClose={() => setLightbox(null)} />
     </>
