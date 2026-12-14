@@ -5407,14 +5407,17 @@ exports.updateItems = async (req, res, next) => {
     // visible trace.
     // Dec 12, 2026: `from` — the company the line is invoiced under (a line
     // moved to the split entity was otherwise an invisible change).
-    const lineOf = (name, qty, price, tax, from) => ({
+    // Dec 14, 2026: `wh` — the warehouse the line is sent from (its own, else
+    // the order's), so a warehouse change shows in the Conversation too.
+    const lineOf = (name, qty, price, tax, from, wh) => ({
       name: name || 'Unknown product', qty: Number(qty) || 0, price: Number(price) || 0, tax: Number(tax) || 0,
-      from: from || order.invoicing_from || null
+      from: from || order.invoicing_from || null,
+      wh: wh || order.fulfil_warehouse_name || null
     });
     const oldLines = (await db.prepare(`
       SELECT oi.*, p.name FROM order_items oi LEFT JOIN products p ON oi.product_id = p.id WHERE oi.order_id = ? ORDER BY oi.id
-    `).all(order.id)).map((r) => lineOf(r.name, r.quantity, r.unit_price, r.tax_percent, r.invoicing_from));
-    const newLines = resolvedItems.map((it) => lineOf(it.name, it.quantity, it.unit_price, it.tax_percent, it.invoicing_from));
+    `).all(order.id)).map((r) => lineOf(r.name, r.quantity, r.unit_price, r.tax_percent, r.invoicing_from, r.fulfil_warehouse_name));
+    const newLines = resolvedItems.map((it) => lineOf(it.name, it.quantity, it.unit_price, it.tax_percent, it.invoicing_from, it.fulfil_warehouse_name));
     const lineText = (l) => `${l.qty}x ${l.name} @ ₱${l.price}`;
     const oldItemsSummary = oldLines.map(lineText).join(', ') || 'none';
     const newItemsSummary = newLines.map(lineText).join(', ');
