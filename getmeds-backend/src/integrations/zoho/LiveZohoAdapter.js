@@ -1495,7 +1495,37 @@ class LiveZohoAdapter extends ZohoAdapter {
     if (!body.date) delete body.date;
 
     const result = await this._request('POST', '/invoices', { query, body });
-    return { code: 0, message: result.message || 'Invoice created', invoice: result.invoice };
+    // Dec 14, 2026: Zoho fills the invoice address from the customer record.
+    // Many customers have none saved, so the invoice printed a blank Ship To
+    // (2MG-SI000005134) although the order had a delivery address.
+    const invoice = await this._fillInvoiceAddress(result.invoice, salesorder, opts.deliveryAddress);
+    return { code: 0, message: result.message || 'Invoice created', invoice };
+  }
+
+  /**
+   * Dec 14, 2026: give a just-created invoice a billing and shipping address
+   * when Zoho left them blank — the Sales Order's address if it has one, else
+   * the order's delivery address. Only this invoice changes; the customer
+   * record is not touched. Soft: a failure here never fails the invoice.
+   */
+  async _fillInvoiceAddress(invoice, salesorder, deliveryAddress) {
+    if (!invoice || !invoice.invoice_id) return invoice;
+    const text = (a) => (a ? [a.address, a.street2, a.city, a.state, a.zip] : [])
+      .map((v) => String(v || '').trim()).filter(Boolean).join(', ');
+    const fill = text(salesorder && salesorder.shipping_address) || text(salesorder && salesorder.billing_address)
+      || String(deliveryAddress || '').trim();
+    if (!fill) return invoice;
+    const out = { ...invoice };
+    for (const kind of ['billing', 'shipping']) {
+      if (text(invoice[`${kind}_address`])) continue;
+      try {
+        await this._request('PUT', `/invoices/${invoice.invoice_id}/address/${kind}`, { body: { address: fill.slice(0, 500) } });
+        out[`${kind}_address`] = { ...(invoice[`${kind}_address`] || {}), address: fill };
+      } catch (err) {
+        console.warn(`[ZOHO_LIVE] invoice ${invoice.invoice_number || invoice.invoice_id}: could not set the ${kind} address: ${err.message}`);
+      }
+    }
+    return out;
   }
 
   async markInvoiceSent(invoiceId) {

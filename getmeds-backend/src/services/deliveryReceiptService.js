@@ -1152,6 +1152,7 @@ async function finalizeZohoInvoiceForOrder({
           doctorName: finalDoctor,
           invoicingFrom,
           orderSource: order.intake_source || null,
+          deliveryAddress: order.delivery_address || null,
           batchesBySoLineItemId
         });
         invoice = created.invoice;

@@ -261,7 +261,8 @@ async function createInvoice({ orderId, user }) {
           date: zohoToday(),
           invoicingFrom: order.invoicing_from || so.custom_field_hash?.cf_invoicing_from || null,
           doctorName: order.dispatch_doctor_name || order.intake_doctor || 'NNH',
-          orderSource: order.intake_source || null
+          orderSource: order.intake_source || null,
+          deliveryAddress: order.delivery_address || null
         }));
         invoice = created.invoice;
       }

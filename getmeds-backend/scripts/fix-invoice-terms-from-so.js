@@ -18,6 +18,9 @@
  *   ZOHO_SHARED_TOKEN=off node scripts/fix-invoice-terms-from-so.js --env .env.live.local
  *   ... --limit 5            just the first 5
  *   ... --pause-ms 700       between Zoho calls (2 calls per invoice)
+ *   ... --since 2026-11-28   only invoices the Hub created on/after this date
+ *   ... --until 2026-12-03   and before this date
+ *                            (Dec 14, 2026: the ones made after the Nov 28 run)
  */
 const path = require('path');
 const fs = require('fs');
@@ -34,6 +37,8 @@ const { Client } = require('pg');
 const zoho = require('../src/integrations/zoho');
 
 const LIMIT = Number(arg('--limit', 0)) || Infinity;
+const SINCE = arg('--since', '');
+const UNTIL = arg('--until', '');
 const PAUSE_MS = Number(arg('--pause-ms', 700));
 const OUT = arg('--out', path.join(__dirname, '..', '..', '..', 'getmeds-documents', 'Invoice_Terms_Fix_Plan_2026-11-28.csv'));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -46,13 +51,14 @@ async function hubInvoices() {
     await c.query('BEGIN READ ONLY');
     const r = await c.query(`
       WITH hub AS (
-        SELECT DISTINCT ON (inv_no) o.getmeds_order_id, substring(e.notes from 'Zoho Invoice (\\S+) created') AS inv_no, e.created_at
+        SELECT DISTINCT ON (inv_no) o.getmeds_order_id, substring(e.notes from 'Zoho Invoice ([^ ]+) created') AS inv_no, e.created_at
           FROM order_events e JOIN orders o ON o.id = e.order_id
          WHERE e.event_type = 'ZOHO_INVOICE_SENT' AND e.notes LIKE 'Zoho Invoice % created & marked Sent%'
+           AND ($1 = '' OR e.created_at >= $1) AND ($2 = '' OR e.created_at < $2)
          ORDER BY inv_no, e.created_at)
       SELECT hub.*, zi.invoice_id
         FROM hub LEFT JOIN zoho_invoices zi ON zi.invoice_number = hub.inv_no AND zi.deleted_at IS NULL
-       ORDER BY hub.created_at`);
+       ORDER BY hub.created_at`, [SINCE, UNTIL]);
     return r.rows;
   } finally {
     await c.query('ROLLBACK').catch(() => {});

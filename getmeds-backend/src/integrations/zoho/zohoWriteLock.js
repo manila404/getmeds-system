@@ -43,6 +43,9 @@ const APPROVED_WRITES = [
   // Dispatch in GetMeds (only runs when GETMEDS_WORKFLOW_V2=true)
   write('POST', '/invoices', 'Dispatch creates the invoice'),
   write('POST', '/invoices/:id/status/sent', 'Dispatch marks the invoice sent'),
+  // Dec 14, 2026: the invoice Dispatch just made gets the order's address when the customer has none saved.
+  write('PUT', '/invoices/:id/address/billing', "fill a new invoice's billing address from the order"),
+  write('PUT', '/invoices/:id/address/shipping', "fill a new invoice's shipping address from the order"),
   write('POST', '/packages', 'Dispatch creates the package'),
   write('POST', '/shipmentorders', 'Dispatch creates the shipment'),
   write('PUT', '/shipmentorders/:id', "Dispatch adds or updates a shipment's tracking number in Zoho"),
