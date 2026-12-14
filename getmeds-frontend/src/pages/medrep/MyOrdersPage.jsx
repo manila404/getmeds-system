@@ -32,6 +32,41 @@ const removedBy = (at) => new Date(new Date(at).getTime() + 24 * 60 * 60 * 1000)
 
 const PAGE_SIZE = 15;
 
+// Dec 14, 2026: date filter — presets work out a Manila from/to (YYYY-MM-DD),
+// which the server turns into the order's created date range.
+const manilaToday = () => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+const addDays = (ymd, n) => new Date(Date.parse(`${ymd}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const DATE_PRESETS = [
+  { key: '', label: 'Any date' },
+  { key: 'today', label: 'Today' },
+  { key: '7d', label: 'Last 7 days' },
+  { key: '30d', label: 'Last 30 days' },
+  { key: 'month', label: 'This month' },
+  { key: 'last_month', label: 'Last month' },
+  { key: 'custom', label: 'Custom range…' },
+];
+const presetRange = (key, custom) => {
+  const t = manilaToday();
+  if (key === 'today') return { from: t, to: t };
+  if (key === '7d') return { from: addDays(t, -6), to: t };
+  if (key === '30d') return { from: addDays(t, -29), to: t };
+  if (key === 'month') return { from: `${t.slice(0, 7)}-01`, to: t };
+  if (key === 'last_month') {
+    const firstThis = `${t.slice(0, 7)}-01`;
+    const lastPrev = addDays(firstThis, -1);
+    return { from: `${lastPrev.slice(0, 7)}-01`, to: lastPrev };
+  }
+  if (key === 'custom') return { from: custom.from || '', to: custom.to || '' };
+  return { from: '', to: '' };
+};
+const formatYmd = (ymd) => new Date(`${ymd}T00:00:00`).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+const SORTS = [
+  { key: 'newest', label: 'Newest first' },
+  { key: 'oldest', label: 'Oldest first' },
+  { key: 'amount_desc', label: 'Highest amount' },
+  { key: 'amount_asc', label: 'Lowest amount' },
+];
+
 // Sep 28, 2026: "Showing 1–15 of 10,108" with Previous / Next — see the same
 // pattern on the Dispatch queue page (pages/dispatch/DispatchQueuePage.jsx).
 const Pager = ({ pagination, onPage }) => {
@@ -104,17 +139,30 @@ const MyOrdersPage = () => {
   // limit at all, so the server's default of 20 quietly capped the table to
   // its newest 20 rows, which on a busy day read as "orders older than
   // 2 days are missing" rather than a page 1 of many.
-  const [page, setPage] = useState(1);
-  useEffect(() => { setPage(1); }, [statusFilter, cateredOnly, search]);
+  // Dec 14, 2026: date range and sort, sent to the server with the search.
+  const [datePreset, setDatePreset] = useState('');
+  const [customRange, setCustomRange] = useState({ from: '', to: '' });
+  const [sort, setSort] = useState('newest');
+  const range = presetRange(datePreset, customRange);
+  const rangeBad = range.from && range.to && range.from > range.to;
+  const dateFrom = rangeBad ? '' : range.from;
+  const dateTo = rangeBad ? '' : range.to;
+  const filtersOn = Boolean(search || statusFilter || dateFrom || dateTo || sort !== 'newest');
+  const clearFilters = () => { setSearchInput(''); setSearch(''); setStatusFilter(''); setDatePreset(''); setCustomRange({ from: '', to: '' }); setSort('newest'); };
 
-  const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['my-orders', statusFilter, cateredOnly, search, page],
+  const [page, setPage] = useState(1);
+  useEffect(() => { setPage(1); }, [statusFilter, cateredOnly, search, dateFrom, dateTo, sort]);
+
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: ['my-orders', statusFilter, cateredOnly, search, dateFrom, dateTo, sort, page],
     queryFn: () =>
       client
         .get('/api/orders', {
           params: {
             status: statusFilter || undefined, catered: cateredOnly ? 'mine' : undefined,
-            search: search || undefined, page, limit: PAGE_SIZE
+            search: search || undefined, page, limit: PAGE_SIZE,
+            date_from: dateFrom || undefined, date_to: dateTo || undefined,
+            sort: sort !== 'newest' ? sort : undefined
           }
         })
         .then(r => r.data),
@@ -180,8 +228,8 @@ const MyOrdersPage = () => {
           type="search"
           value={searchInput}
           onChange={(e) => setSearchInput(e.target.value)}
-          placeholder="Search order ID, customer, SO number or receiver…"
-          aria-label="Search orders by order ID, customer, SO number or receiver"
+          placeholder="Search order ID, customer, doctor, product, SO number or receiver…"
+          aria-label="Search orders by order ID, customer, doctor, product, SO number or receiver"
           className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg text-ink-primary placeholder:text-ink-secondary/70 focus:outline-none focus:ring-2 focus:ring-getmeds-blue transition-colors"
         />
         {searchInput && (
@@ -195,6 +243,57 @@ const MyOrdersPage = () => {
           </button>
         )}
       </div>
+
+      {/* Dec 14, 2026: date and sort filters. */}
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] font-semibold text-ink-secondary">Date created</span>
+          <select
+            value={datePreset}
+            onChange={(e) => setDatePreset(e.target.value)}
+            className="px-2.5 py-1.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg text-ink-primary focus:outline-none focus:ring-2 focus:ring-getmeds-blue"
+          >
+            {DATE_PRESETS.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}
+          </select>
+        </label>
+        {datePreset === 'custom' && (
+          <>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-semibold text-ink-secondary">From</span>
+              <input type="date" value={customRange.from} max={customRange.to || manilaToday()}
+                onChange={(e) => setCustomRange((r) => ({ ...r, from: e.target.value }))}
+                className="px-2.5 py-1.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg text-ink-primary focus:outline-none focus:ring-2 focus:ring-getmeds-blue" />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] font-semibold text-ink-secondary">To</span>
+              <input type="date" value={customRange.to} min={customRange.from || undefined}
+                onChange={(e) => setCustomRange((r) => ({ ...r, to: e.target.value }))}
+                className="px-2.5 py-1.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg text-ink-primary focus:outline-none focus:ring-2 focus:ring-getmeds-blue" />
+            </label>
+          </>
+        )}
+        <label className="flex flex-col gap-1">
+          <span className="text-[11px] font-semibold text-ink-secondary">Sort by</span>
+          <select
+            value={sort}
+            onChange={(e) => setSort(e.target.value)}
+            className="px-2.5 py-1.5 text-xs sm:text-sm bg-white border border-slate-200 rounded-lg text-ink-primary focus:outline-none focus:ring-2 focus:ring-getmeds-blue"
+          >
+            {SORTS.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+          </select>
+        </label>
+        {filtersOn && (
+          <button type="button" onClick={clearFilters}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs sm:text-sm font-semibold text-ink-secondary hover:text-ink-primary rounded-lg hover:bg-surface">
+            <X className="w-3.5 h-3.5" /> Clear filters
+          </button>
+        )}
+        <span className="ml-auto self-center text-xs text-ink-secondary tabular-nums">
+          {isFetching && !isLoading ? 'Updating…' : pagination ? `${pagination.total.toLocaleString()} order${pagination.total === 1 ? '' : 's'}` : ''}
+          {(dateFrom || dateTo) && !isFetching ? ` · ${dateFrom ? formatYmd(dateFrom) : '…'} – ${dateTo ? formatYmd(dateTo) : 'today'}` : ''}
+        </span>
+      </div>
+      {rangeBad && <p className="text-xs text-state-error">"From" is after "To" — pick an earlier start date.</p>}
 
       {/* Filter Chips - horizontally scrollable on mobile */}
       <div className="flex gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar py-1 flex-nowrap sm:flex-wrap">
@@ -213,9 +312,12 @@ const MyOrdersPage = () => {
         <div className="flex justify-center py-16"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-getmeds-blue" /></div>
       ) : error ? (
         <div className="bg-red-50 border border-red-200 rounded-lg p-4 text-red-700 text-sm">Failed to load orders.</div>
-      ) : orders.length === 0 && search ? (
+      ) : orders.length === 0 && (search || dateFrom || dateTo) ? (
         <div className="text-center py-16 bg-white rounded-xl border border-slate-200 shadow-sm">
-          <p className="text-ink-secondary text-sm">No orders match &ldquo;{search}&rdquo;{statusFilter ? ' at this status' : ''}.</p>
+          <p className="text-ink-secondary text-sm">
+            No orders match{search ? <> &ldquo;{search}&rdquo;</> : ''}{(dateFrom || dateTo) ? ' in this date range' : ''}{statusFilter ? ' at this status' : ''}.
+          </p>
+          <button type="button" onClick={clearFilters} className="mt-3 text-sm font-semibold text-getmeds-blue hover:underline">Clear filters</button>
         </div>
       ) : orders.length === 0 ? (
         <div className="text-center py-16 bg-white rounded-xl border border-slate-200 shadow-sm p-4">

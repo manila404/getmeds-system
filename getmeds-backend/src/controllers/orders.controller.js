@@ -754,12 +754,39 @@ exports.getAll = async (req, res, next) => {
     const search = String(req.query.search || '').trim().slice(0, 100);
     if (search) {
       const like = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
+      // Dec 14, 2026: also the doctor and the products on the order (My Orders
+      // filters). The product match is an EXISTS on order_items (indexed by
+      // order_id) — ~1 ms inside one MedRep's orders.
       where.push(
         `(o.getmeds_order_id LIKE ? OR c.name LIKE ? OR o.zoho_so_number LIKE ?
-          OR o.intake_receiver LIKE ? OR o.intake_contact_no LIKE ?)`
+          OR o.intake_receiver LIKE ? OR o.intake_contact_no LIKE ? OR o.intake_doctor LIKE ?
+          OR EXISTS (SELECT 1 FROM order_items si JOIN products sp ON sp.id = si.product_id
+                      WHERE si.order_id = o.id AND sp.name LIKE ?))`
       );
-      params.push(like, like, like, like, like);
+      params.push(like, like, like, like, like, like, like);
     }
+
+    // Dec 14, 2026: date range on the order's created date, as Manila days
+    // (YYYY-MM-DD). created_at is UTC ISO text, so each day is turned into its
+    // UTC start; served by idx_orders_medrep_created / idx_orders_created_at.
+    const manilaDayStart = (d) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(d || ''))) return null;
+      const t = Date.parse(`${d}T00:00:00+08:00`);
+      return Number.isFinite(t) ? new Date(t).toISOString() : null;
+    };
+    const fromIso = manilaDayStart(req.query.date_from);
+    if (fromIso) { where.push('o.created_at >= ?'); params.push(fromIso); }
+    const toStart = manilaDayStart(req.query.date_to);
+    if (toStart) { where.push('o.created_at < ?'); params.push(new Date(Date.parse(toStart) + 86400000).toISOString()); }
+
+    // Dec 14, 2026: sort (whitelisted — never interpolated from the request).
+    const ORDER_BY = {
+      newest: 'o.created_at DESC, o.id DESC',
+      oldest: 'o.created_at ASC, o.id ASC',
+      amount_desc: 'o.total_amount DESC NULLS LAST, o.id DESC',
+      amount_asc: 'o.total_amount ASC NULLS LAST, o.id DESC'
+    };
+    const orderBy = ORDER_BY[req.query.sort] || ORDER_BY.newest;
 
     const whereClause = where.length ? 'WHERE ' + where.join(' AND ') : '';
 
@@ -787,7 +814,7 @@ exports.getAll = async (req, res, next) => {
          ORDER BY m.id DESC LIMIT 1
       ) mc ON TRUE
       ${whereClause}
-      ORDER BY o.created_at DESC, o.id DESC
+      ORDER BY ${orderBy}
       LIMIT ? OFFSET ?
     `).all(...params, parseInt(limit), offset);
     const orders = rawOrders.map(({
