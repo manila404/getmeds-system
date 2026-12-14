@@ -52,6 +52,7 @@ const { getSyncState } = require('../services/syncState');
 // for a business-subtype contact without one — so a TIN typed here has to
 // reach the contact, not just the order. Shared with the Clients page.
 const { setCustomerTin } = require('../services/customerTinService');
+const { noteZohoMissingInfo } = require('../services/zohoMissingInfo');
 // Sep 2, 2026: the MedRep -> Zoho Salesperson mapping ("<division> | <display
 // name>", from sign-up) and the read-only check that Zoho actually knows that
 // name. Zoho has Salesperson as a mandatory Sales Order field here.
@@ -3241,6 +3242,7 @@ exports.create = async (req, res, next) => {
             actorName: 'System',
             notes: `Zoho sync failed, order proceeds normally and sync is queued for automatic retry: ${zohoError}`
           });
+          await noteZohoMissingInfo(orderId, zohoError);
         }
       }
 
@@ -3698,6 +3700,7 @@ async function syncOrderToZohoAndFinalize({ order, items, getmedsOrderId, pipeli
           : undefined });
       prev = s;
     }
+    if (!zohoResult && zohoError) await noteZohoMissingInfo(order.id, zohoError);
 
     // Notify
     const orderDataForNotif = { getmeds_order_id: getmedsOrderId, customer_name: order.customer_name, status: finalStatus, medrep_email: order.medrep_email };

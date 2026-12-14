@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare, Ban, UserCheck, UserMinus } from 'lucide-react';
 import client from '../api/client';
+import { updateCustomerTin } from '../api/queries';
 import { useAuth } from '../hooks/useAuth';
 import { formatPHT } from '../utils/dateUtils';
 import { fetchAndPrintSalesOrder } from '../utils/printSalesOrder';
@@ -487,6 +488,13 @@ const OrderDetailPage = () => {
               : 'Zoho has this customer as a vendor, not a customer. Ask Management to fix the customer link.',
             { duration: 10000 }
           );
+        } else if (/customer tin/i.test(why)) {
+          toast.error(
+            isManagementUser
+              ? 'Zoho needs this customer\'s TIN before it will create the Sales Order. Enter it in the box under Zoho Integration.'
+              : 'Zoho needs this customer\'s TIN before it will create the Sales Order. Send the TIN to Management.',
+            { duration: 10000 }
+          );
         } else {
           toast.error(`Still failing: ${why}`);
         }
@@ -494,6 +502,23 @@ const OrderDetailPage = () => {
       qc.invalidateQueries({ queryKey: ['order', id] });
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Retry failed')
+  });
+
+  // Dec 14, 2026: Zoho refuses a Sales Order for a business customer with no
+  // TIN ("Please Add Customer TIN"). Save the TIN on the customer (pushed to
+  // the Zoho contact's cf_tin), then retry the sync in one click.
+  const saveTinMutation = useMutation({
+    mutationFn: (tin) => updateCustomerTin(data?.data?.order?.customer_id, tin),
+    onSuccess: (res) => {
+      if (res?.data?.zoho_error) {
+        toast.error(`TIN saved here, but Zoho did not take it: ${res.data.zoho_error}. Add it on the customer in Zoho, then Retry.`, { duration: 10000 });
+        qc.invalidateQueries({ queryKey: ['order', id] });
+        return;
+      }
+      toast.success('TIN saved to the customer in Zoho. Retrying the sync...');
+      retryZohoSyncMutation.mutate();
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not save the TIN')
   });
 
   // Aug 31, 2026: saves a corrected line-item list (see isEditingItems
@@ -1070,6 +1095,16 @@ const OrderDetailPage = () => {
     : '';
   if (!order) return null;
 
+  // Dec 14, 2026: the newest "Zoho sync failed" reason from the trail.
+  const zohoFailure = (() => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const m = String(events[i]?.notes || '').match(/(?:Zoho sync failed[^:]*|Attempt #\d+ failed):\s*(.+?)(?:\.\s*Next retry at.*)?$/i);
+      if (m) return m[1].trim();
+    }
+    return null;
+  })();
+  const zohoTinMissing = /customer tin/i.test(zohoFailure || '');
+
   const userRole = String(user?.role || '').toLowerCase();
   const isOwnerOrRaiser = (order.medrep_id != null && Number(order.medrep_id) === Number(user?.id)) ||
                           (order.raised_by_id != null && Number(order.raised_by_id) === Number(user?.id));
@@ -1507,7 +1542,7 @@ const OrderDetailPage = () => {
                       {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
                     </button>
                   )}
-                  {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && (
+                  {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && (
                     <button
                       type="button"
                       onClick={() => setRelinkOpen(true)}
@@ -1557,7 +1592,7 @@ const OrderDetailPage = () => {
                     {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
                   </button>
                 )}
-                {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && (
+                {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && (
                   <button
                     type="button"
                     onClick={() => setRelinkOpen(true)}
@@ -1655,6 +1690,20 @@ const OrderDetailPage = () => {
                 </div>
               </div>
             ))}
+
+            {/* Dec 14, 2026: why the last push to Zoho failed, in plain words.
+                It used to be only in the Audit Timeline, and the page offered
+                "Fix customer link" for every failure — so a missing TIN
+                (GM-20261214-0008) looked like a customer-link problem. */}
+            {!order.zoho_so_id && order.zoho_sync_status === 'failed' && zohoFailure && (
+              <ZohoFailureNote
+                reason={zohoFailure}
+                tinMissing={zohoTinMissing}
+                canFixTin={isManagementUser && !!order.customer_id}
+                saving={saveTinMutation.isPending || retryZohoSyncMutation.isPending}
+                onSaveTin={(tin) => saveTinMutation.mutate(tin)}
+              />
+            )}
           </div>
         </div>
 
@@ -2659,3 +2708,45 @@ const OrderDetailPage = () => {
 };
 
 export default OrderDetailPage;
+
+// Dec 14, 2026: shows why Zoho refused this order, and for the missing-TIN
+// case lets Management type the TIN, save it to the customer, and retry.
+function ZohoFailureNote({ reason, tinMissing, canFixTin, saving, onSaveTin }) {
+  const [tin, setTin] = useState('');
+  return (
+    <div className="mt-2 rounded-md border border-state-error/30 bg-state-error-light px-2.5 py-2 text-xs">
+      <p className="text-red-800">
+        <span className="font-semibold">Zoho refused it:</span> {reason}
+      </p>
+      {tinMissing && (
+        <>
+          <p className="text-red-800 mt-1">
+            Zoho needs a TIN on this customer before it will create the Sales Order.
+            {canFixTin ? ' Enter it here; it is saved on the customer in Zoho, then the sync runs again.' : ' Ask Management to add the TIN.'}
+          </p>
+          {canFixTin && (
+            <form
+              className="flex flex-wrap items-center gap-2 mt-1.5"
+              onSubmit={(e) => { e.preventDefault(); if (tin.trim()) onSaveTin(tin.trim()); }}
+            >
+              <input
+                type="text"
+                value={tin}
+                onChange={(e) => setTin(e.target.value)}
+                placeholder="Customer TIN, e.g. 000-123-456-000"
+                className="border border-slate-300 rounded px-2 py-1 text-xs bg-white w-56"
+              />
+              <button
+                type="submit"
+                disabled={saving || !tin.trim()}
+                className="px-2.5 py-1 rounded bg-getmeds-blue text-white font-semibold hover:bg-getmeds-blue-dark disabled:opacity-50"
+              >
+                {saving ? 'Saving...' : 'Save TIN & retry'}
+              </button>
+            </form>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

@@ -41,6 +41,8 @@ const KINDS = {
   dispatch: ['DISPATCH_CATERED', 'DELIVERY_CONFIRMED', 'DISPATCH_TRACKING_ADDED', 'DISPATCH_PROOF_UPLOADED', 'ZOHO_DISPATCHED', 'DR_ISSUED'],
   file: ['ATTACHMENT_UPLOADED', 'PAYMENT_PROOF_UPLOADED', 'RX_UPLOADED'],
   update: ['ORDER_DETAILS_EDITED', 'ORDER_ITEMS_EDITED', 'ZOHO_SO_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
+  // Dec 14, 2026: Zoho refused the Sales Order for missing info (e.g. TIN).
+  missing: ['ZOHO_MISSING_INFO'],
 };
 const KIND_OF = Object.fromEntries(Object.entries(KINDS).flatMap(([k, types]) => types.map((t) => [t, k])));
 
@@ -82,6 +84,7 @@ const TITLES = {
   ORDER_ITEMS_EDITED: 'Items updated',
   MANAGEMENT_CATERED: 'Management catering claimed',
   MANAGEMENT_RELEASED: 'Management catering released',
+  ZOHO_MISSING_INFO: 'Pushed to Zoho with missing info',
 };
 
 // Nov 27, 2026 (2): the trail's notes start with automatic wording ("Rejected
@@ -556,6 +559,16 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder, className =
           if (e.event_type === 'ORDER_DETAILS_EDITED' || e.event_type === 'ZOHO_SO_EDITED') return <DetailsChange key={e.id} e={e} />;
           if (e.event_type === 'ORDER_ITEMS_EDITED') return <ItemsChange key={e.id} e={e} />;
           if (e.event_type === 'MANAGEMENT_APPROVED' && approvalStock(e)) return <ApprovedCard key={e.id} e={e} />;
+          if (e.kind === 'missing') {
+            const missing = Array.isArray(e.meta.missing) ? e.meta.missing : [];
+            return (
+              <div key={e.id} className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                <p className="font-semibold flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" /> {TITLES[e.event_type]}{missing.length ? `: ${missing.join(', ')}` : ''}</p>
+                <p className="mt-0.5 break-words">{String(e.notes || '').replace(/^Pushed to Zoho with missing info:[^.]*\.\s*/i, '')}</p>
+                <p className="mt-0.5 text-[10px] text-amber-800/80">{e.actor_name || 'System'} · {formatPHT(e.created_at, 'timeline')}</p>
+              </div>
+            );
+          }
           if (e.kind === 'dispatch' || e.kind === 'file' || e.kind === 'resolved' || e.kind === 'update') {
             const Icon = e.kind === 'dispatch' ? Truck : e.kind === 'file' ? FileText : e.kind === 'update' ? Pencil : CheckCircle2;
             const tone = e.kind === 'resolved' ? 'text-emerald-700' : 'text-ink-secondary';

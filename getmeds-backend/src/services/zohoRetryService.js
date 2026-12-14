@@ -1,4 +1,5 @@
 const { setCustomerTin } = require('./customerTinService');
+const { noteZohoMissingInfo } = require('./zohoMissingInfo');
 const db = require('../db/database');
 const zoho = require('../integrations/zoho');
 const { logEvent } = require('./auditService');
@@ -313,6 +314,8 @@ async function processOne(row) {
       return { orderId: row.order_id, queueId: row.id, outcome: 'failed_permanent', error: err.message };
     }
 
+    await noteZohoMissingInfo(row.order_id, err.message);
+
     const nextAttemptAt = new Date(Date.now() + backoffDelayMs(attempts)).toISOString();
     await db.prepare(`
       UPDATE zoho_sync_queue SET attempts = ?, last_error = ?, next_attempt_at = ?, updated_at = ?
@@ -477,6 +480,8 @@ async function processSplitRetry(row) {
 
       return { orderId: row.order_id, queueId: row.id, outcome: 'failed_permanent', error: err.message };
     }
+
+    await noteZohoMissingInfo(row.order_id, err.message);
 
     const nextAttemptAt = new Date(Date.now() + backoffDelayMs(attempts)).toISOString();
     await db.prepare(`
