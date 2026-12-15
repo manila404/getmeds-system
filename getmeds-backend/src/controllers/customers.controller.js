@@ -5,6 +5,7 @@ const syncJobs = require('../services/syncJobs');
 const { getSyncState, setSyncState } = require('../services/syncState');
 const { setCustomerTin, extractZohoContactCompliance } = require('../services/customerTinService');
 const customerCreate = require('../services/customerCreateService');
+const heldRequests = require('../services/heldCustomerRequestService');
 const customerZohoUpdate = require('../services/customerZohoUpdateService');
 const { teamScopeSql } = require('../services/teamScopeService');
 
@@ -986,8 +987,16 @@ const retryPendingCustomer = async (req, res, next) => {
  * GET /api/customers/:id/pending — everything the MedRep entered for a waiting customer, for
  * Management's edit form. PATCH saves Management's corrections. Oct 8, 2026.
  */
+// Dec 15, 2026: a MedRep / Team Lead only for a customer of their own open orders.
+const forbidUnlessRep = async (req, res) => {
+  if (await heldRequests.canRepEdit(req.user, parseInt(req.params.id, 10))) return false;
+  res.status(403).json({ success: false, error: { code: 'FORBIDDEN', message: 'Only the MedRep or Team Lead of an order for this customer, or Management, can do this.' } });
+  return true;
+};
+
 const getPendingCustomer = async (req, res, next) => {
   try {
+    if (await forbidUnlessRep(req, res)) return;
     const held = await customerCreate.getHeldCustomer(parseInt(req.params.id, 10));
     if (!held) {
       return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'No customer waiting for Zoho has that id.' } });
@@ -1017,7 +1026,8 @@ const getPendingCustomer = async (req, res, next) => {
         order_count: Number(orders?.n) || 0,
         details,
         documents: docs || [],
-        lacking: customerCreate.lackingDetails(details)
+        lacking: customerCreate.lackingDetails(details),
+        request: await heldRequests.requestState(held.id)
       }
     });
   } catch (err) {
@@ -1027,6 +1037,7 @@ const getPendingCustomer = async (req, res, next) => {
 
 const updatePendingCustomer = async (req, res, next) => {
   try {
+    if (await forbidUnlessRep(req, res)) return;
     const out = await customerCreate.updateHeldCustomer(parseInt(req.params.id, 10), (req.body || {}).details, req.user);
     if (!out.ok) {
       return res.status(out.status || 400).json({ success: false, error: { code: out.status === 404 ? 'NOT_FOUND' : 'VALIDATION_ERROR', message: out.reason } });
@@ -1039,6 +1050,29 @@ const updatePendingCustomer = async (req, res, next) => {
         message: out.lacking.length ? `Saved. Still missing: ${out.lacking.join(', ')}.` : 'Saved. Nothing is missing now.'
       }
     });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/** POST /api/customers/:id/request-details { note } — Management sends it back to the rep. */
+const requestCustomerDetails = async (req, res, next) => {
+  try {
+    const out = await heldRequests.requestDetails(parseInt(req.params.id, 10), (req.body || {}).note, req.user);
+    if (!out.ok) return res.status(out.status || 400).json({ success: false, error: { code: 'REFUSED', message: out.reason } });
+    res.json({ success: true, data: { ...out, message: `Sent back to the MedRep${out.notified > 1 ? ' and Team Lead' : ''} to complete ${out.name}'s details.` } });
+  } catch (err) {
+    next(err);
+  }
+};
+
+/** POST /api/customers/:id/details-provided { note } — the rep hands it back to Management. */
+const customerDetailsProvided = async (req, res, next) => {
+  try {
+    if (await forbidUnlessRep(req, res)) return;
+    const out = await heldRequests.detailsProvided(parseInt(req.params.id, 10), (req.body || {}).note, req.user);
+    if (!out.ok) return res.status(out.status || 400).json({ success: false, error: { code: 'REFUSED', message: out.reason } });
+    res.json({ success: true, data: { ...out, message: `Sent to Management.${out.missing.length ? ` Still missing: ${out.missing.join(', ')}.` : ''}` } });
   } catch (err) {
     next(err);
   }
@@ -1222,6 +1256,8 @@ module.exports = {
   updatePendingEmail,
   getPendingCustomer,
   updatePendingCustomer,
+  requestCustomerDetails,
+  customerDetailsProvided,
   pushPendingCustomer,
   linkPendingCustomer,
   getZohoComparison,

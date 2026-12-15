@@ -459,6 +459,11 @@ const PendingCustomersPage = () => {
   const [linking, setLinking] = useState(null);
   // Oct 8, 2026: the waiting customer open in the edit form (HeldCustomerModal).
   const [opened, setOpened] = useState(null);
+  // Dec 15, 2026: the order page's "Review customer" opens this page on that customer.
+  useEffect(() => {
+    const id = Number(new URLSearchParams(window.location.search).get('open'));
+    if (id) setOpened(id);
+  }, []);
 
   const { data, isLoading } = useQuery({
     queryKey: ['pending-customers'],

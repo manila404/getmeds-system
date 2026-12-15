@@ -62,8 +62,14 @@ router.post('/:id/link', requireAuth, requireRole('admin', 'management'), c.link
 router.get('/:id/zoho-compare', requireAuth, requireRole('admin', 'management'), c.getZohoComparison);
 router.delete('/:id/pending', requireAuth, requireRole('admin', 'management'), c.discardPendingCustomer);
 // Oct 8, 2026: open a waiting customer in Management's edit form, and save the corrections.
-router.get('/:id/pending', requireAuth, requireRole('admin', 'management'), c.getPendingCustomer);
-router.patch('/:id/pending', requireAuth, requireRole('admin', 'management'), c.updatePendingCustomer);
+// Dec 15, 2026: also the MedRep / Team Lead of an open order for this customer (checked
+// in the controller), so a customer Management sent back can be completed by the rep.
+router.get('/:id/pending', requireAuth, requireRole('admin', 'management', 'medrep', 'team_lead'), c.getPendingCustomer);
+router.patch('/:id/pending', requireAuth, requireRole('admin', 'management', 'medrep', 'team_lead'), c.updatePendingCustomer);
+// Dec 15, 2026: Management sends a new customer back to the rep + Team Lead to complete its
+// details; the rep sends it back when done. See services/heldCustomerRequestService.js.
+router.post('/:id/request-details', requireAuth, requireRole('admin', 'management'), c.requestCustomerDetails);
+router.post('/:id/details-provided', requireAuth, requireRole('admin', 'management', 'medrep', 'team_lead'), c.customerDetailsProvided);
 
 // Sep 24, 2026: the Clients Directory's detail modal — the customer read live
 // from Zoho, plus its documents (up to 10, 10 MB each). See

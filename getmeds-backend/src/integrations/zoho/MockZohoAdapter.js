@@ -115,6 +115,16 @@ class MockZohoAdapter extends ZohoAdapter {
       throw new Error('Simulated Zoho API outage (Test Mode) — createSalesOrder rejected on purpose.');
     }
 
+    // Dec 15, 2026: MOCK_ZOHO_REQUIRE_CONTACT=1 (set by the local mock launcher) refuses a
+    // customer not in Zoho exactly like LiveZohoAdapter, so the NEW-customer flow can be
+    // tested on mock. Off by default: the tests rely on the placeholder below.
+    if (!orderData.zoho_customer_id && process.env.MOCK_ZOHO_REQUIRE_CONTACT === '1') {
+      throw new Error(
+        'createSalesOrder requires an existing Zoho contact id (zoho_customer_id) — this adapter never ' +
+          'creates or searches for Zoho contacts. Sync customers from Zoho first (customers.controller.js) ' +
+          'and only submit orders for a customer that is already mapped to a Zoho contact.'
+      );
+    }
     let contact = orderData.zoho_customer_id ? this._contacts.get(orderData.zoho_customer_id) : null;
     if (!contact) {
       contact = {

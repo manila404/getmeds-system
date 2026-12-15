@@ -852,6 +852,8 @@ exports.getById = async (req, res, next) => {
     const loadOrder = async () => await db.prepare(`
       SELECT o.*, c.name as customer_name, c.contact_person, c.contact_number,
              c.address as customer_address,
+             -- Dec 15, 2026: a NEW customer (not in Zoho yet) is shown as such on the order page.
+             c.zoho_contact_id as customer_zoho_contact_id, c.zoho_sync_status as customer_zoho_sync_status,
              COALESCE(NULLIF(TRIM(c.tin), ''), NULLIF(TRIM(o.intake_tin), '')) as tin,
              c.lto_license_number,
              u.name as medrep_name, u.email as medrep_email, u.salesperson as salesperson_name,

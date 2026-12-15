@@ -40,6 +40,7 @@ import DeliveryConfirmModal from '../components/dispatch/DeliveryConfirmModal';
 import { TRACKING_EDITABLE_STATUSES, TrackingValue } from '../components/dispatch/DeliveryActions';
 import { TAX_OPTIONS, inferTaxOption } from '../utils/orderLines';
 import ZohoSalespersonCombo from '../components/orders/ZohoSalespersonCombo';
+import HeldCustomerModal from '../components/customers/HeldCustomerModal';
 import ConfirmChangesModal from '../components/orders/ConfirmChangesModal';
 import CompleteOrderModal from '../components/orders/CompleteOrderModal';
 import CancelHeldModal from '../components/orders/CancelHeldModal';
@@ -1131,6 +1132,14 @@ const OrderDetailPage = () => {
   })();
   const zohoTinMissing = /customer tin/i.test(zohoFailure || '');
   const zohoSalespersonMissing = /no Salesperson mapping|Salesperson ".*" does not exist/i.test(zohoFailure || '');
+  // Dec 15, 2026: a NEW customer — saved here, not in Zoho yet. Zoho only makes a Sales
+  // Order for a customer it has, so the fix is the customer, not the order
+  // (GM-20261215-0024, Care First Join Pharma).
+  const isNewCustomer = !!order.customer_id && !order.customer_zoho_contact_id && !order.zoho_so_id &&
+    ['pending', 'failed'].includes(order.customer_zoho_sync_status);
+  // The customer reached Zoho after this order's sync had already failed for it.
+  const customerNowInZoho = !order.zoho_so_id && order.zoho_sync_status === 'failed' &&
+    !!order.customer_zoho_contact_id && /existing Zoho contact id/i.test(zohoFailure || '');
 
   const userRole = String(user?.role || '').toLowerCase();
   const isOwnerOrRaiser = (order.medrep_id != null && Number(order.medrep_id) === Number(user?.id)) ||
@@ -1181,7 +1190,13 @@ const OrderDetailPage = () => {
               <ManagementCaterBadge catered={order.management_catered} currentUserId={user?.id} />
             </div>
             <p className="text-sm text-ink-secondary mt-1">
-              {order.customer_name} · <span className={`capitalize px-2 py-0.5 rounded text-xs font-medium ${order.customer_type === 'credit' ? 'bg-getmeds-blue/10 text-getmeds-blue-dark' : 'bg-state-warning-light text-amber-900 border border-state-warning/30'}`}>{order.customer_type}</span>
+              {order.customer_name}
+              {isNewCustomer && (
+                <span className="ml-1.5 px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300" title="Saved in the Hub, not in Zoho yet">
+                  NEW CUSTOMER · not in Zoho yet
+                </span>
+              )}
+              {' '}· <span className={`capitalize px-2 py-0.5 rounded text-xs font-medium ${order.customer_type === 'credit' ? 'bg-getmeds-blue/10 text-getmeds-blue-dark' : 'bg-state-warning-light text-amber-900 border border-state-warning/30'}`}>{order.customer_type}</span>
             </p>
             <p className="text-xs text-ink-secondary mt-1">
               MedRep: {order.medrep_name}
@@ -1569,7 +1584,7 @@ const OrderDetailPage = () => {
                       {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
                     </button>
                   )}
-                  {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && !zohoSalespersonMissing && (
+                  {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && !zohoSalespersonMissing && !isNewCustomer && !customerNowInZoho && (
                     <button
                       type="button"
                       onClick={() => setRelinkOpen(true)}
@@ -1619,7 +1634,7 @@ const OrderDetailPage = () => {
                     {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
                   </button>
                 )}
-                {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && !zohoSalespersonMissing && (
+                {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && !zohoSalespersonMissing && !isNewCustomer && !customerNowInZoho && (
                   <button
                     type="button"
                     onClick={() => setRelinkOpen(true)}
@@ -1722,7 +1737,32 @@ const OrderDetailPage = () => {
                 It used to be only in the Audit Timeline, and the page offered
                 "Fix customer link" for every failure — so a missing TIN
                 (GM-20261214-0008) looked like a customer-link problem. */}
-            {!order.zoho_so_id && order.zoho_sync_status === 'failed' && zohoFailure && (
+            {isNewCustomer && (
+              <NewCustomerNote
+                order={order}
+                isManagement={isManagementUser}
+                isRep={isOwnerOrRaiser || userRole === 'team_lead'}
+                onPushed={() => {
+                  qc.invalidateQueries({ queryKey: ['order', id] });
+                  // Approved orders that already failed are not re-queued by the push: send it now.
+                  if (order.zoho_sync_status === 'failed') retryZohoSyncMutation.mutate();
+                }}
+                onChanged={() => qc.invalidateQueries({ queryKey: ['order', id] })}
+                onOpenPending={() => navigate(`/management/pending-customers?open=${order.customer_id}`)}
+              />
+            )}
+            {customerNowInZoho && (
+              <div className="mt-2 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-900">
+                <p><span className="font-semibold">The customer is in Zoho now.</span> {isManagementUser ? 'Retry to create the Sales Order.' : 'Ask Management to retry the Zoho sync.'}</p>
+                {isManagementUser && (
+                  <button type="button" disabled={retryZohoSyncMutation.isPending} onClick={() => retryZohoSyncMutation.mutate()}
+                    className="mt-1.5 px-2.5 py-1 rounded bg-getmeds-blue text-white font-semibold disabled:opacity-50">
+                    {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
+                  </button>
+                )}
+              </div>
+            )}
+            {!isNewCustomer && !customerNowInZoho && !order.zoho_so_id && order.zoho_sync_status === 'failed' && zohoFailure && (
               <ZohoFailureNote
                 reason={zohoFailure}
                 tinMissing={zohoTinMissing}
@@ -2754,6 +2794,82 @@ export default OrderDetailPage;
 
 // Dec 14, 2026: shows why Zoho refused this order, and for the missing-TIN
 // case lets Management type the TIN, save it to the customer, and retry.
+// Dec 15, 2026: the order's customer is NEW (not in Zoho yet). Says why there is no Sales
+// Order, what is missing, and who acts: Management reviews it (push as new / link) or sends
+// it back to the MedRep + Team Lead; the rep completes the details and sends it back.
+function NewCustomerNote({ order, isManagement, isRep, onPushed, onChanged, onOpenPending }) {
+  const [open, setOpen] = useState(null); // 'management' | 'rep'
+  const canSee = isManagement || isRep;
+  const q = useQuery({
+    queryKey: ['held-customer', order.customer_id],
+    queryFn: () => client.get(`/api/customers/${order.customer_id}/pending`).then((r) => r.data?.data),
+    enabled: canSee,
+    retry: false,
+    staleTime: 15000
+  });
+  const push = useMutation({
+    mutationFn: () => client.post(`/api/customers/${order.customer_id}/push`, { confirm_new: true }).then((r) => r.data?.data),
+    onSuccess: (res) => { toast.success(res.message || 'Created in Zoho as a new customer.', { duration: 7000 }); setOpen(null); onPushed(); },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not push the customer to Zoho.', { duration: 9000 })
+  });
+  const missing = q.data?.lacking || [];
+  const req = q.data?.request || {};
+  return (
+    <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-950">
+      <p>
+        <span className="font-semibold">New customer, not in Zoho yet.</span>{' '}
+        Zoho makes the Sales Order only for a customer it has, so this order waits for the customer:
+        Management pushes it to Zoho as a new customer, or links it to one Zoho already has.
+        {order.zoho_sync_status === 'failed' ? ' The order is then sent to Zoho.' : ''}
+      </p>
+      {missing.length > 0 && <p className="mt-1"><span className="font-semibold">Missing:</span> {missing.join(', ')}.</p>}
+      {req.lastType && (
+        <p className="mt-1">
+          {req.open
+            ? <><span className="font-semibold">Sent back to the MedRep</span> by {req.by} · {formatPHT(req.at)}{req.note ? ` — ${req.note}` : ''}</>
+            : <><span className="font-semibold">Details completed</span> by {req.by} · {formatPHT(req.at)}{req.note ? ` — ${req.note}` : ''}</>}
+        </p>
+      )}
+      {!canSee && <p className="mt-1">Management will push or link this customer.</p>}
+      <div className="flex flex-wrap gap-2 mt-1.5">
+        {isManagement && (
+          <>
+            <button type="button" onClick={() => setOpen('management')} className="px-2.5 py-1 rounded bg-getmeds-blue text-white font-semibold hover:bg-getmeds-blue-dark">
+              Review customer
+            </button>
+            <button type="button" onClick={onOpenPending} className="px-2.5 py-1 rounded border border-slate-300 bg-white font-semibold text-ink-primary">
+              Open in Pending Customers
+            </button>
+          </>
+        )}
+        {!isManagement && isRep && (
+          <button type="button" onClick={() => setOpen('rep')}
+            className={`px-2.5 py-1 rounded font-semibold ${req.open ? 'bg-amber-600 text-white' : 'border border-amber-400 bg-white text-amber-900'}`}>
+            Complete customer details
+          </button>
+        )}
+      </div>
+      {open && (
+        <HeldCustomerModal
+          customerId={order.customer_id}
+          mode={open}
+          busy={push.isPending}
+          onClose={() => setOpen(null)}
+          onChanged={() => { q.refetch(); onChanged(); }}
+          onLink={() => { setOpen(null); onOpenPending(); }}
+          onDelete={() => { setOpen(null); onOpenPending(); }}
+          onPush={({ name, lacking }) => {
+            const ok = window.confirm(lacking.length
+              ? `Push ${name} to Zoho as a NEW customer, still missing: ${lacking.join(', ')}?`
+              : `Push ${name} to Zoho as a NEW customer?`);
+            if (ok) push.mutate();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
 // Dec 15, 2026: same for a missing Salesperson — Management picks one from
 // Zoho's own list (never a typed name: Zoho would create it), saves, retries.
 function ZohoFailureNote({

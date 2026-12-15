@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { X, Loader2, AlertTriangle, CheckCircle2, Link2, Trash2, Send, Save } from 'lucide-react';
+import { X, Loader2, AlertTriangle, CheckCircle2, Link2, Trash2, Send, Save, Undo2 } from 'lucide-react';
 import client from '../../api/client';
 
 /**
@@ -41,7 +41,13 @@ const Field = ({ label, required, missing, children }) => (
   </label>
 );
 
-const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, onPush, busy }) => {
+// Dec 15, 2026: mode 'rep' — the MedRep / Team Lead completing a customer Management sent
+// back: Save, or Save & send to Management. No push, link or delete (Management's call).
+// In Management's mode, "Send back to MedRep" asks the rep + Team Lead for what is missing.
+const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, onPush, busy, mode = 'management' }) => {
+  const repMode = mode === 'rep';
+  const [sendingBack, setSendingBack] = useState(false);
+  const [backNote, setBackNote] = useState('');
   const q = useQuery({
     queryKey: ['held-customer', customerId],
     queryFn: () => client.get(`/api/customers/${customerId}/pending`).then((r) => r.data?.data),
@@ -108,9 +114,29 @@ const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, o
     }
   };
 
+  const requestBack = useMutation({
+    mutationFn: () => client.post(`/api/customers/${customerId}/request-details`, { note: backNote }).then((r) => r.data?.data),
+    onSuccess: (res) => { toast.success(res.message, { duration: 7000 }); setSendingBack(false); setBackNote(''); onChanged(); q.refetch(); },
+    onError: (err) => toast.error(errorMessage(err, 'Could not send it back.'), { duration: 8000 })
+  });
+  const handBack = useMutation({
+    mutationFn: () => client.post(`/api/customers/${customerId}/details-provided`, { note: backNote }).then((r) => r.data?.data),
+    onSuccess: (res) => { toast.success(res.message, { duration: 7000 }); onChanged(); onClose(); },
+    onError: (err) => toast.error(errorMessage(err, 'Could not send it to Management.'), { duration: 8000 })
+  });
+  const saveAndHandBack = async () => {
+    try {
+      await save.mutateAsync();
+      handBack.mutate();
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not save the customer.'), { duration: 8000 });
+    }
+  };
+
   const isBusiness = form?.category === 'hospital' || form?.category === 'distributor';
   const miss = (k) => lacking.includes(k);
-  const working = save.isPending || busy;
+  const working = save.isPending || busy || requestBack.isPending || handBack.isPending;
+  const req = q.data?.request || {};
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-4 overflow-y-auto">
@@ -119,8 +145,8 @@ const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, o
           <div>
             <h2 className="text-base font-bold text-ink-primary">{q.data?.name || 'Customer'}</h2>
             <p className="text-xs text-ink-secondary mt-0.5">
-              Waiting for Zoho{q.data?.order_count ? ` · ${q.data.order_count} order${q.data.order_count === 1 ? '' : 's'}` : ''}.
-              Complete or correct the details, then decide.
+              New customer, not in Zoho yet{q.data?.order_count ? ` · ${q.data.order_count} order${q.data.order_count === 1 ? '' : 's'}` : ''}.
+              {repMode ? ' Complete the missing details, then send it to Management.' : ' Complete or correct the details, then decide.'}
             </p>
           </div>
           <button type="button" onClick={onClose} disabled={working} className="text-ink-secondary hover:text-ink-primary" aria-label="Close">
@@ -135,6 +161,13 @@ const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, o
         ) : (
           <>
             <div className="px-5 py-4 space-y-4">
+              {req.lastType && (
+                <p className={`text-[12px] rounded px-3 py-2 border ${req.open ? 'text-amber-900 bg-amber-50 border-amber-200' : 'text-emerald-900 bg-emerald-50 border-emerald-200'}`}>
+                  {req.open
+                    ? <><strong>Sent back to the MedRep</strong> by {req.by}{req.missing?.length ? ` — missing: ${req.missing.join(', ')}` : ''}.{req.note ? ` Note: ${req.note}` : ''}</>
+                    : <><strong>Details completed</strong> by {req.by}.{req.note ? ` Note: ${req.note}` : ''}</>}
+                </p>
+              )}
               {q.data.zoho_sync_status === 'failed' && q.data.zoho_sync_error && (
                 <p className="flex items-start gap-1.5 text-[12px] text-red-800 bg-red-50 border border-red-200 rounded px-3 py-2">
                   <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
@@ -256,8 +289,10 @@ const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, o
                 </p>
               ) : lackingLabels.length ? (
                 <p className="text-[12px] text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-                  <strong>Still missing:</strong> {lackingLabels.join(', ')}. Fill in what you can. You can still push it as a new
-                  customer without them, or link it to a customer Zoho already has.
+                  <strong>Still missing:</strong> {lackingLabels.join(', ')}.{' '}
+                  {repMode
+                    ? 'Fill in what you can, then send it to Management.'
+                    : 'Fill in what you can, send it back to the MedRep to complete, push it as a new customer anyway, or link it to a customer Zoho already has.'}
                 </p>
               ) : (
                 <p className="flex items-center gap-1.5 text-[12px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">
@@ -266,8 +301,67 @@ const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, o
               )}
             </div>
 
+            {(sendingBack || repMode) && (
+              <div className="px-5 pb-3">
+                <label className="block text-[11px] font-semibold uppercase tracking-wide text-ink-secondary mb-1">
+                  {repMode ? 'Note to Management (optional)' : 'What should the MedRep do? (optional — the missing details are listed for them)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={backNote}
+                  onChange={(e) => setBackNote(e.target.value)}
+                  placeholder={repMode ? 'e.g. TIN and LTO added; email not available' : 'e.g. Please get the TIN and the LTO from the customer'}
+                  className={input}
+                />
+                {sendingBack && !repMode && (
+                  <div className="flex gap-2 mt-2">
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() => requestBack.mutate()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-amber-600 text-white text-[13px] font-semibold disabled:opacity-60"
+                    >
+                      {requestBack.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Undo2 className="w-4 h-4" />} Send back to MedRep & Team Lead
+                    </button>
+                    <button type="button" onClick={() => { setSendingBack(false); setBackNote(''); }} className="px-3 py-2 rounded-md border border-slate-300 bg-white text-[13px]">
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {repMode ? (
+              <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50 rounded-b-xl">
+                <button
+                  type="button"
+                  disabled={working || !basicsOk || emailBad}
+                  onClick={() => doSave(false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-getmeds-blue/40 bg-white text-[13px] font-semibold text-getmeds-blue disabled:opacity-60"
+                >
+                  {save.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />} Save
+                </button>
+                <button
+                  type="button"
+                  disabled={working || !basicsOk || emailBad}
+                  onClick={saveAndHandBack}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md bg-getmeds-blue text-white text-[13px] font-semibold disabled:opacity-60"
+                >
+                  {handBack.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Save & send to Management
+                </button>
+              </div>
+            ) : (
             <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-slate-200 bg-slate-50 rounded-b-xl">
               <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={working || sendingBack}
+                  onClick={() => setSendingBack(true)}
+                  title="Ask the MedRep and their Team Lead to complete what is missing"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-amber-300 bg-amber-50 text-[13px] font-semibold text-amber-900 disabled:opacity-60"
+                >
+                  <Undo2 className="w-4 h-4" /> Send back to MedRep
+                </button>
                 <button
                   type="button"
                   disabled={working}
@@ -305,6 +399,7 @@ const HeldCustomerModal = ({ customerId, onClose, onChanged, onLink, onDelete, o
                 </button>
               </div>
             </div>
+            )}
           </>
         )}
       </div>

@@ -41,9 +41,11 @@ const KINDS = {
   resolved: ['ORDER_RESUMED', 'FINANCE_VERIFIED', 'DISPATCH_HOLD_LIFTED', 'TRACKING_HOLD_RELEASED', 'MANAGEMENT_APPROVED', 'RX_VERIFIED', 'CANCEL_REQUEST_DECLINED'],
   dispatch: ['DISPATCH_CATERED', 'DELIVERY_CONFIRMED', 'DISPATCH_TRACKING_ADDED', 'DISPATCH_PROOF_UPLOADED', 'ZOHO_DISPATCHED', 'DR_ISSUED'],
   file: ['ATTACHMENT_UPLOADED', 'PAYMENT_PROOF_UPLOADED', 'RX_UPLOADED'],
-  update: ['ORDER_DETAILS_EDITED', 'ORDER_ITEMS_EDITED', 'ZOHO_SO_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'],
+  update: ['ORDER_DETAILS_EDITED', 'ORDER_ITEMS_EDITED', 'ZOHO_SO_EDITED', 'MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED', 'CUSTOMER_DETAILS_PROVIDED'],
   // Dec 14, 2026: Zoho refused the Sales Order for missing info (e.g. TIN).
-  missing: ['ZOHO_MISSING_INFO'],
+  // Dec 15, 2026: Management sent a NEW customer back to the MedRep to complete its details
+  // (not a hold — the "Waiting on you" card stays for real holds).
+  missing: ['ZOHO_MISSING_INFO', 'CUSTOMER_DETAILS_REQUESTED'],
 };
 const KIND_OF = Object.fromEntries(Object.entries(KINDS).flatMap(([k, types]) => types.map((t) => [t, k])));
 
@@ -86,6 +88,8 @@ const TITLES = {
   MANAGEMENT_CATERED: 'Management catering claimed',
   MANAGEMENT_RELEASED: 'Management catering released',
   ZOHO_MISSING_INFO: 'Pushed to Zoho with missing info',
+  CUSTOMER_DETAILS_REQUESTED: 'New customer: details needed',
+  CUSTOMER_DETAILS_PROVIDED: 'Customer details completed',
 };
 
 // Nov 27, 2026 (2): the trail's notes start with automatic wording ("Rejected
