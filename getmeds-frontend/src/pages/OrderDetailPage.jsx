@@ -336,7 +336,11 @@ const OrderDetailPage = () => {
   const { data: medrepMeta } = useQuery({
     queryKey: ['orders-meta-medreps'],
     queryFn: () => client.get('/api/orders/meta/medreps').then(r => r.data),
-    enabled: isManagementUser && isEditingDetails,
+    // Dec 15, 2026: also when the Zoho sync failed — the "no Salesperson" box under
+    // Zoho Integration uses this list too (it showed "Could not load" on GM-20261215-0016).
+    enabled: isManagementUser && (isEditingDetails || (
+      data?.data?.order?.zoho_sync_status === 'failed' && !data?.data?.order?.zoho_so_id
+    )),
     staleTime: 30000
   });
   const zohoSalespersonNames = medrepMeta?.data?.salespersons || [];
