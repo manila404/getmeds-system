@@ -39,37 +39,17 @@ function verdictMeta(line) {
         label: `Lower than last (−${peso(diff)})`,
       };
     }
-    case 'below_list_no_history': {
-      const pct = line.vs_list_pct != null ? `${line.vs_list_pct}%` : 'below list';
-      return {
-        dot: 'bg-amber-500',
-        text: 'text-amber-800',
-        label: `Below list (${pct}) · no past record`,
-      };
-    }
     case 'matches_last':
       return {
         dot: 'bg-emerald-500',
         text: 'text-emerald-700',
         label: 'Matches last price',
       };
-    case 'at_list':
-      return {
-        dot: 'bg-emerald-500',
-        text: 'text-emerald-700',
-        label: 'At list price',
-      };
     case 'higher_than_last':
       return {
         dot: 'bg-sky-500',
         text: 'text-sky-700',
-        label: `Above last (+${peso(Math.abs(Number(line.vs_last_diff || 0)))})`,
-      };
-    case 'above_list':
-      return {
-        dot: 'bg-sky-500',
-        text: 'text-sky-700',
-        label: 'Above list price',
+        label: `Higher than last (+${peso(Math.abs(Number(line.vs_last_diff || 0)))})`,
       };
     case 'freebie':
       return {
@@ -81,7 +61,7 @@ function verdictMeta(line) {
       return {
         dot: 'bg-slate-300',
         text: 'text-slate-500',
-        label: 'No baseline',
+        label: 'First order of this item',
       };
   }
 }
@@ -243,14 +223,13 @@ const CustomerPriceHistoryPanel = ({
 
       {showBody && (
         <div className="divide-y divide-slate-100">
-          {/* Missing approval document callout (only when below-list price + 0 supporting docs) */}
+          {/* Missing approval document callout (only when priced lower than client's past order + 0 supporting docs) */}
           {missingDoc && (
             <div className="px-3.5 py-2 bg-amber-50/60 flex items-start gap-2 text-[11.5px] text-amber-900">
               <FileWarning className="w-3.5 h-3.5 text-amber-600 mt-0.5 shrink-0" />
               <span>
-                <strong>No approval email or PO attached</strong> — {data.summary.below_list_count} item
-                {data.summary.below_list_count === 1 ? ' is' : 's are'} priced below catalog list. Verify against past
-                client pricing below before approving.
+                <strong>No approval email or PO attached</strong> — {data.summary.attention_count} item
+                {data.summary.attention_count === 1 ? ' is' : 's are'} priced lower than this client&rsquo;s previous order.
               </span>
             </div>
           )}
@@ -287,16 +266,11 @@ const CustomerPriceHistoryPanel = ({
                       )}
                     </div>
 
-                    {/* Quiet price comparison strip */}
+                    {/* Quiet price comparison strip — client's own past order price only */}
                     <div className="mt-1 pl-4 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500 tabular-nums">
                       <span>
                         Order: <strong className="text-slate-900">{peso(line.current_price)}</strong>
                       </span>
-                      {line.list_price != null && (
-                        <span>
-                          List: <span className="text-slate-700">{peso(line.list_price)}</span>
-                        </span>
-                      )}
                       {latest ? (
                         <span>
                           Last to client:{' '}
@@ -306,7 +280,7 @@ const CustomerPriceHistoryPanel = ({
                           </span>
                         </span>
                       ) : (
-                        <span className="text-slate-400">No prior orders of this item in Hub</span>
+                        <span className="text-slate-400">No prior orders of this item for this client</span>
                       )}
                     </div>
                   </div>

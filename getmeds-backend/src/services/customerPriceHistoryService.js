@@ -21,45 +21,34 @@ function cutoffDateYmd(monthsBack = HYDRATE_WINDOW_MONTHS) {
 /**
  * Pure price-comparison evaluator for a single order line.
  *
- * Compares the unit price entered on the current order against:
- *   1. The customer's most recent past order of the same medicine (`history[0]`)
- *   2. The catalog / approved list price (`listPrice`)
+ * Compares the unit price entered on the current order strictly against
+ * this client's own past orders of the same medicine (`history[0]`).
+ * Deliberately ignores Zoho's retail/item catalog price because distributor
+ * and client-specific pricing differs from Zoho item defaults.
  */
-function evaluateLinePrice({ currentPrice, listPrice, history = [] }) {
+function evaluateLinePrice({ currentPrice, history = [] }) {
   const cur = Number(currentPrice ?? 0);
-  const list = listPrice != null && Number(listPrice) > 0 ? Number(listPrice) : null;
   const last = history.length > 0 && history[0]?.unit_price != null ? Number(history[0].unit_price) : null;
 
-  const vsListDiff = list != null ? Number((cur - list).toFixed(2)) : null;
-  const vsListPct = list != null && list > 0 ? Number((((cur - list) / list) * 100).toFixed(1)) : null;
   const vsLastDiff = last != null ? Number((cur - last).toFixed(2)) : null;
   const vsLastPct = last != null && last > 0 ? Number((((cur - last) / last) * 100).toFixed(1)) : null;
 
-  let verdict = 'no_baseline';
+  let verdict = 'first_time_item';
   if (cur <= 0) {
     verdict = 'freebie';
   } else if (last != null) {
     if (cur < last - PRICE_EPS) verdict = 'lower_than_last';
     else if (Math.abs(cur - last) <= PRICE_EPS) verdict = 'matches_last';
     else verdict = 'higher_than_last';
-  } else if (list != null) {
-    if (cur < list - PRICE_EPS) verdict = 'below_list_no_history';
-    else if (Math.abs(cur - list) <= PRICE_EPS) verdict = 'at_list';
-    else verdict = 'above_list';
   }
 
-  const belowList = list != null && cur > 0 && cur < list - PRICE_EPS;
-  const needsAttention = verdict === 'lower_than_last' || verdict === 'below_list_no_history';
+  const needsAttention = verdict === 'lower_than_last';
 
   return {
     current_price: cur,
-    list_price: list,
     last_price: last,
-    vs_list_diff: vsListDiff,
-    vs_list_pct: vsListPct,
     vs_last_diff: vsLastDiff,
     vs_last_pct: vsLastPct,
-    below_list: belowList,
     verdict,
     needs_attention: needsAttention,
   };
@@ -83,8 +72,7 @@ async function getOrderPriceHistory(orderId) {
   const items = await db.prepare(`
     SELECT oi.id AS order_item_id, oi.product_id, oi.quantity, oi.unit_price,
            oi.discount_amount, oi.line_total, oi.subtotal, oi.price_remark,
-           p.name AS product_name, p.sku, p.unit, p.unit_price AS catalog_unit_price,
-           p.zoho_price AS catalog_zoho_price
+           p.name AS product_name, p.sku, p.unit
       FROM order_items oi
       LEFT JOIN products p ON p.id = oi.product_id
      WHERE oi.order_id = ?
@@ -194,16 +182,8 @@ async function getOrderPriceHistory(orderId) {
 
   const lines = items.map((it) => {
     const history = historyByProduct.get(it.product_id) || [];
-    const listPrice =
-      it.catalog_unit_price != null && Number(it.catalog_unit_price) > 0
-        ? Number(it.catalog_unit_price)
-        : it.catalog_zoho_price != null && Number(it.catalog_zoho_price) > 0
-          ? Number(it.catalog_zoho_price)
-          : null;
-
     const evaluation = evaluateLinePrice({
       currentPrice: it.unit_price,
-      listPrice,
       history,
     });
 
@@ -221,10 +201,9 @@ async function getOrderPriceHistory(orderId) {
   });
 
   const attentionCount = lines.filter((l) => l.needs_attention).length;
-  const belowListCount = lines.filter((l) => l.below_list).length;
   const matchedPastCount = lines.filter((l) => l.history.length > 0).length;
   const missingApprovalDoc =
-    belowListCount > 0 && Number(attachRow?.supporting_doc_count || 0) === 0;
+    attentionCount > 0 && Number(attachRow?.supporting_doc_count || 0) === 0;
 
   let zohoDailyLimited = false;
   try {
@@ -249,7 +228,6 @@ async function getOrderPriceHistory(orderId) {
     summary: {
       line_count: lines.length,
       attention_count: attentionCount,
-      below_list_count: belowListCount,
       matched_past_count: matchedPastCount,
       missing_approval_doc: missingApprovalDoc,
     },
