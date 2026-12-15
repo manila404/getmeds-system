@@ -488,6 +488,13 @@ const OrderDetailPage = () => {
               : 'Zoho has this customer as a vendor, not a customer. Ask Management to fix the customer link.',
             { duration: 10000 }
           );
+        } else if (/no Salesperson mapping|Salesperson ".*" does not exist/i.test(why)) {
+          toast.error(
+            isManagementUser
+              ? 'Zoho needs a Salesperson on this order. Pick one in the box under Zoho Integration.'
+              : 'Zoho needs a Salesperson on this order. Ask Management to pick one.',
+            { duration: 10000 }
+          );
         } else if (/customer tin/i.test(why)) {
           toast.error(
             isManagementUser
@@ -519,6 +526,19 @@ const OrderDetailPage = () => {
       retryZohoSyncMutation.mutate();
     },
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not save the TIN')
+  });
+
+  // Dec 15, 2026: Zoho refuses a Sales Order with no Salesperson (the rep's own
+  // account has none mapped — GM-20261215-0016, Team Lead Claire Gallana).
+  // Management picks one from Zoho's list here: saved on the order, then the
+  // sync runs again in one click.
+  const saveSalespersonMutation = useMutation({
+    mutationFn: (salesperson) => client.patch(`/api/orders/${id}/details`, { salesperson }).then(r => r.data),
+    onSuccess: () => {
+      toast.success('Salesperson saved on the order. Retrying the sync...');
+      retryZohoSyncMutation.mutate();
+    },
+    onError: (err) => toast.error(err.response?.data?.error?.message || 'Could not save the Salesperson')
   });
 
   // Aug 31, 2026: saves a corrected line-item list (see isEditingItems
@@ -1104,6 +1124,7 @@ const OrderDetailPage = () => {
     return null;
   })();
   const zohoTinMissing = /customer tin/i.test(zohoFailure || '');
+  const zohoSalespersonMissing = /no Salesperson mapping|Salesperson ".*" does not exist/i.test(zohoFailure || '');
 
   const userRole = String(user?.role || '').toLowerCase();
   const isOwnerOrRaiser = (order.medrep_id != null && Number(order.medrep_id) === Number(user?.id)) ||
@@ -1542,7 +1563,7 @@ const OrderDetailPage = () => {
                       {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
                     </button>
                   )}
-                  {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && (
+                  {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && !zohoSalespersonMissing && (
                     <button
                       type="button"
                       onClick={() => setRelinkOpen(true)}
@@ -1592,7 +1613,7 @@ const OrderDetailPage = () => {
                     {retryZohoSyncMutation.isPending ? 'Retrying...' : 'Retry Zoho Sync'}
                   </button>
                 )}
-                {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && (
+                {isManagementUser && !order.zoho_so_id && order.zoho_sync_status === 'failed' && !zohoTinMissing && !zohoSalespersonMissing && (
                   <button
                     type="button"
                     onClick={() => setRelinkOpen(true)}
@@ -1702,6 +1723,11 @@ const OrderDetailPage = () => {
                 canFixTin={isManagementUser && !!order.customer_id}
                 saving={saveTinMutation.isPending || retryZohoSyncMutation.isPending}
                 onSaveTin={(tin) => saveTinMutation.mutate(tin)}
+                salespersonMissing={zohoSalespersonMissing}
+                canFixSalesperson={isManagementUser}
+                salespersonNames={zohoSalespersonNames}
+                savingSalesperson={saveSalespersonMutation.isPending || retryZohoSyncMutation.isPending}
+                onSaveSalesperson={(name) => saveSalespersonMutation.mutate(name)}
               />
             )}
           </div>
@@ -2711,13 +2737,46 @@ export default OrderDetailPage;
 
 // Dec 14, 2026: shows why Zoho refused this order, and for the missing-TIN
 // case lets Management type the TIN, save it to the customer, and retry.
-function ZohoFailureNote({ reason, tinMissing, canFixTin, saving, onSaveTin }) {
+// Dec 15, 2026: same for a missing Salesperson — Management picks one from
+// Zoho's own list (never a typed name: Zoho would create it), saves, retries.
+function ZohoFailureNote({
+  reason, tinMissing, canFixTin, saving, onSaveTin,
+  salespersonMissing, canFixSalesperson, salespersonNames, savingSalesperson, onSaveSalesperson,
+}) {
   const [tin, setTin] = useState('');
+  const [salesperson, setSalesperson] = useState('');
   return (
     <div className="mt-2 rounded-md border border-state-error/30 bg-state-error-light px-2.5 py-2 text-xs">
       <p className="text-red-800">
-        <span className="font-semibold">Zoho refused it:</span> {reason}
+        <span className="font-semibold">Zoho refused it:</span>{' '}
+        {salespersonMissing
+          ? 'this order has no Salesperson. Zoho needs one on every Sales Order, to know whose sale it is.'
+          : reason}
       </p>
+      {salespersonMissing && (
+        <>
+          <p className="text-red-800 mt-1">
+            {canFixSalesperson
+              ? "Pick the Salesperson to tag this sale to in Zoho. It is saved on this order, then the sync runs again."
+              : 'Ask Management to pick the Salesperson for this order.'}
+          </p>
+          {canFixSalesperson && (
+            <div className="flex flex-wrap items-start gap-2 mt-1.5">
+              <div className="w-72 bg-white rounded">
+                <ZohoSalespersonCombo names={salespersonNames || []} value={salesperson} onSelect={setSalesperson} />
+              </div>
+              <button
+                type="button"
+                disabled={savingSalesperson || !salesperson}
+                onClick={() => onSaveSalesperson(salesperson)}
+                className="px-2.5 py-1.5 rounded bg-getmeds-blue text-white font-semibold hover:bg-getmeds-blue-dark disabled:opacity-50"
+              >
+                {savingSalesperson ? 'Saving...' : 'Save Salesperson & retry'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
       {tinMissing && (
         <>
           <p className="text-red-800 mt-1">
