@@ -3,7 +3,7 @@ import { priceText, moneyText } from '../utils/priceFormat';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
-import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare, Ban, UserCheck, UserMinus } from 'lucide-react';
+import { ArrowLeft, Package, CreditCard, Truck, Clock, CheckCircle, AlertCircle, ExternalLink, RefreshCw, Pencil, Trash2, Receipt, X, ShieldCheck, Undo2, XCircle, MessageSquare, Ban, UserCheck, UserMinus, Info } from 'lucide-react';
 import client from '../api/client';
 import { updateCustomerTin } from '../api/queries';
 import { useAuth } from '../hooks/useAuth';
@@ -2816,20 +2816,18 @@ function NewCustomerNote({ order, isManagement, isRep, onPushed, onChanged, onOp
   const req = q.data?.request || {};
   return (
     <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-xs text-amber-950">
-      <p>
-        <span className="font-semibold">New customer, not in Zoho yet.</span>{' '}
-        Zoho makes the Sales Order only for a customer it has, so this order waits for the customer:
-        Management pushes it to Zoho as a new customer, or links it to one Zoho already has.
-        {order.zoho_sync_status === 'failed' ? ' The order is then sent to Zoho.' : ''}
+      {/* Dec 15, 2026 (Aaron): the explanation is a hover, and who sent it back lives in the Conversation. */}
+      <p className="flex items-center gap-1">
+        <span className="font-semibold">New customer, not in Zoho yet.</span>
+        <span
+          className="inline-flex cursor-help text-amber-700"
+          title={'Zoho makes the Sales Order only for a customer it has, so this order waits for the customer: Management pushes it to Zoho as a new customer, or links it to one Zoho already has.' +
+            (order.zoho_sync_status === 'failed' ? ' The order is then sent to Zoho.' : '')}
+        >
+          <Info className="w-3.5 h-3.5" />
+        </span>
       </p>
       {missing.length > 0 && <p className="mt-1"><span className="font-semibold">Missing:</span> {missing.join(', ')}.</p>}
-      {req.lastType && (
-        <p className="mt-1">
-          {req.open
-            ? <><span className="font-semibold">Sent back to the MedRep</span> by {req.by} · {formatPHT(req.at)}{req.note ? ` — ${req.note}` : ''}</>
-            : <><span className="font-semibold">Details completed</span> by {req.by} · {formatPHT(req.at)}{req.note ? ` — ${req.note}` : ''}</>}
-        </p>
-      )}
       {!canSee && <p className="mt-1">Management will push or link this customer.</p>}
       <div className="flex flex-wrap gap-2 mt-1.5">
         {isManagement && (

@@ -568,6 +568,28 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder, className =
           if (e.event_type === 'ORDER_DETAILS_EDITED' || e.event_type === 'ZOHO_SO_EDITED') return <DetailsChange key={e.id} e={e} />;
           if (e.event_type === 'ORDER_ITEMS_EDITED') return <ItemsChange key={e.id} e={e} />;
           if (e.event_type === 'MANAGEMENT_APPROVED' && approvalStock(e)) return <ApprovedCard key={e.id} e={e} />;
+          // Dec 15, 2026: Management sent a new customer back — title, then the missing list
+          // and the note on their own lines (not one run-on sentence).
+          if (e.event_type === 'CUSTOMER_DETAILS_REQUESTED') {
+            const missing = Array.isArray(e.meta.missing) ? e.meta.missing : [];
+            const name = (String(e.notes || '').match(/^New customer (.+?) sent back/) || [])[1];
+            return (
+              <div key={e.id} className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                <p className="font-semibold flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5 shrink-0" /> {TITLES[e.event_type]}</p>
+                <p className="mt-1 text-ink-primary">
+                  {name ? <><span className="font-medium">{name}</span> must be completed before it goes to Zoho.</> : 'Complete the customer before it goes to Zoho.'}
+                </p>
+                {missing.length > 0 && (
+                  <div className="mt-1">
+                    <p className="font-semibold">Missing:</p>
+                    <ul className="list-disc pl-4 text-ink-primary">{missing.map((m) => <li key={m}>{m}</li>)}</ul>
+                  </div>
+                )}
+                {e.meta.note && <p className="mt-1"><span className="font-semibold">Note:</span> <span className="text-ink-primary break-words">{e.meta.note}</span></p>}
+                <p className="mt-1 text-[10px] text-amber-800/80">{e.actor_name || 'System'} · {formatPHT(e.created_at, 'timeline')}</p>
+              </div>
+            );
+          }
           if (e.kind === 'missing') {
             const missing = Array.isArray(e.meta.missing) ? e.meta.missing : [];
             return (
