@@ -2,7 +2,7 @@ import React, { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
-  Receipt, Upload, FileText, ShieldCheck, XCircle, Clock, AlertCircle, RefreshCw, Camera, Paperclip, Download, Trash2,
+  Receipt, Upload, FileText, ShieldCheck, XCircle, Clock, AlertCircle, RefreshCw, Camera, Paperclip, Download, Trash2, ZoomIn,
 } from 'lucide-react';
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
@@ -11,6 +11,7 @@ import { formatPHT } from '../../utils/dateUtils';
 import { ATTACHMENT_TYPES, attachmentLabel } from '../../constants/attachmentTypes';
 import UploadConfirmModal from './UploadConfirmModal';
 import ProofReading from './ProofReading';
+import AttachmentLightbox from './AttachmentLightbox';
 
 /**
  * Attachments for one order: proof of payment, and everything else.
@@ -134,6 +135,8 @@ const AttachmentCard = ({
 
   const [requestingDelete, setRequestingDelete] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
+  // Dec 15, 2026: an image opens in the in-app preview (zoom + rotate), not a new tab.
+  const [previewing, setPreviewing] = useState(false);
   const [decliningDelete, setDecliningDelete] = useState(false);
   const [declineNote, setDeclineNote] = useState('');
 
@@ -272,6 +275,15 @@ const AttachmentCard = ({
               <Download className="w-3.5 h-3.5" /> Download
             </a>
           )}
+          {isImage && (
+            <button
+              type="button"
+              onClick={() => setPreviewing(true)}
+              className="flex items-center gap-1.5 text-xs text-getmeds-blue hover:text-getmeds-blue-dark font-semibold"
+            >
+              <ZoomIn className="w-3.5 h-3.5" /> Preview
+            </button>
+          )}
           <button
             onClick={onRefetch}
             className="flex items-center gap-1.5 text-xs text-ink-secondary hover:text-ink-primary"
@@ -281,7 +293,12 @@ const AttachmentCard = ({
         </div>
       </div>
       {isImage ? (
-        <a href={attachment.viewUrl} target="_blank" rel="noopener noreferrer" className="block bg-white">
+        <button
+          type="button"
+          onClick={() => setPreviewing(true)}
+          title="Click to preview — zoom and rotate"
+          className="block w-full bg-white cursor-zoom-in"
+        >
           <img
             // Sep 23, 2026 (Priority 2): this max-h-96 preview was loading
             // the full original every time — request a resized rendition
@@ -292,7 +309,7 @@ const AttachmentCard = ({
             alt={`${isProof ? 'Proof of payment' : 'Attachment'} for ${orderGetmedsId || 'this order'}`}
             className="max-h-96 w-auto mx-auto"
           />
-        </a>
+        </button>
       ) : (
         <div className="p-6 text-center">
           <FileText className="w-10 h-10 mx-auto mb-2 text-ink-secondary/50" />
@@ -355,6 +372,7 @@ const AttachmentCard = ({
           </div>
         </div>
       )}
+      {previewing && <AttachmentLightbox attachment={attachment} onClose={() => setPreviewing(false)} />}
     </div>
   );
 };

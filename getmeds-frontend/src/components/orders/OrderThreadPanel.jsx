@@ -10,6 +10,7 @@ import { roleLabel } from '../../constants/roles';
 import { HOLD_FIELDS, HOLD_ATTACHMENTS, holdItemLabel } from '../../constants/holdItems';
 import { attachmentName, orderRef } from '../../utils/attachmentNames';
 import { priceText, moneyText } from '../../utils/priceFormat';
+import AttachmentLightbox from './AttachmentLightbox';
 
 /**
  * Nov 27, 2026: the order's conversation, beside the order.
@@ -461,16 +462,20 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder, className =
     staleTime: 60000,
   });
   const attachments = attachmentsQ.data || [];
-  const linkFor = (fileName, storagePath) => {
-    const a = attachments.find((x) => (storagePath && x.storage_path === storagePath))
-      || [...attachments].reverse().find((x) => x.file_name === fileName);
-    return a ? (a.viewUrl || a.view_url || null) : null;
-  };
+  const fileFor = (fileName, storagePath) => attachments.find((x) => (storagePath && x.storage_path === storagePath))
+    || [...attachments].reverse().find((x) => x.file_name === fileName) || null;
+  // Dec 15, 2026: an image opens in the in-app preview (zoom + rotate) instead of a new tab;
+  // a PDF or other document still opens in its own tab.
+  const [preview, setPreview] = useState(null);
   const FileLink = ({ name, path, className = '' }) => {
-    const url = linkFor(name, path);
-    return url
-      ? <a href={url} target="_blank" rel="noopener noreferrer" className={`underline decoration-dotted underline-offset-2 hover:decoration-solid ${className}`} title="Open">{name}</a>
-      : <span className={className}>{name}</span>;
+    const a = fileFor(name, path);
+    const url = a ? (a.viewUrl || a.view_url || null) : null;
+    const linkClass = `underline decoration-dotted underline-offset-2 hover:decoration-solid ${className}`;
+    if (!url) return <span className={className}>{name}</span>;
+    if (String(a.content_type || '').startsWith('image/')) {
+      return <button type="button" onClick={() => setPreview({ ...a, viewUrl: url })} className={`text-left ${linkClass}`} title="Preview">{name}</button>;
+    }
+    return <a href={url} target="_blank" rel="noopener noreferrer" className={linkClass} title="Open">{name}</a>;
   };
 
   return (
@@ -681,6 +686,7 @@ const OrderThreadPanel = ({ order, events = [], user, canActOnOrder, className =
           </button>
         </div>
       </div>
+      <AttachmentLightbox attachment={preview} onClose={() => setPreview(null)} />
     </aside>
   );
 };
