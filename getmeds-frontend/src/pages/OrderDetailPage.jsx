@@ -45,6 +45,7 @@ import CompleteOrderModal from '../components/orders/CompleteOrderModal';
 import CancelHeldModal from '../components/orders/CancelHeldModal';
 import CancelOrderModal from '../components/orders/CancelOrderModal';
 import { ManagementCaterBadge } from '../components/management/OrderClassificationBadges';
+import CustomerPriceHistoryPanel from '../components/management/CustomerPriceHistoryPanel';
 
 // Sep 7, 2026 (2): mirrors orders.controller.js's / OrderForm.jsx's exact
 // lists for the new "Edit Details" panel below — kept as a duplicate
@@ -564,6 +565,7 @@ const OrderDetailPage = () => {
         toast.success('Order items updated.');
       }
       setIsEditingItems(false);
+      qc.invalidateQueries({ queryKey: ['order-price-history', String(id)] });
       // Dec 5, 2026: the reload can take a few seconds (it checks Zoho first),
       // and until then the table showed the old lines — "No Tax" right after
       // saving VAT 12%. The saved lines from the response are shown at once.
@@ -2357,6 +2359,17 @@ const OrderDetailPage = () => {
 
               {!isEditingItems ? (
                 <>
+                  {/* Dec 15, 2026: Repeat-client & per-medicine price history for Management / Team Leads */}
+                  {(isManagementUser || user?.role === 'team_lead') && (
+                    <div className="mb-4">
+                      <CustomerPriceHistoryPanel
+                        orderId={order.id}
+                        variant="full"
+                        canHydrate={isManagementUser}
+                      />
+                    </div>
+                  )}
+
                   {/* Sep 22, 2026: split-invoicing orders — the total below
                       spans every Sales Order this order has (see
                       zohoLineSyncService.js), so a split order gets a

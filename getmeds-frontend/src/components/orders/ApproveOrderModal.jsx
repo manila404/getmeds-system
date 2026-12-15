@@ -3,6 +3,7 @@ import { useQuery, useMutation } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { X, Loader2, ShieldCheck, AlertTriangle, CheckCircle2, Package, ChevronDown, ChevronRight } from 'lucide-react';
 import client from '../../api/client';
+import CustomerPriceHistoryPanel from '../management/CustomerPriceHistoryPanel';
 
 /**
  * Management approves an order, after seeing its stock. Oct 9, 2026.
@@ -67,6 +68,9 @@ const ApproveOrderModal = ({ orderId, orderRef, onClose, onApproved }) => {
         </div>
 
         <div className="px-5 py-4 space-y-4">
+          {/* Repeat-client & per-medicine price history check (local Postgres; capped on-demand Zoho hydrate) */}
+          <CustomerPriceHistoryPanel orderId={orderId} variant="compact" canHydrate />
+
           {check.isLoading ? (
             <p className="text-sm text-ink-secondary flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" />Checking stock in Zoho…</p>
           ) : !usable ? (

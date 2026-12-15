@@ -947,3 +947,33 @@ exports.getManagementAlerts = async (req, res, next) => {
     });
   } catch (err) { next(err); }
 };
+
+/**
+ * Dec 15, 2026: Repeat-customer & per-medicine historical price lookup for Management.
+ * Pure local Postgres (0 Zoho API calls).
+ */
+exports.getOrderPriceHistory = async (req, res, next) => {
+  try {
+    const { getOrderPriceHistory } = require('../services/customerPriceHistoryService');
+    const data = await getOrderPriceHistory(Number(req.params.id));
+    if (!data) return res.status(404).json({ success: false, error: { message: 'Order not found' } });
+    res.json({ success: true, data });
+  } catch (err) { next(err); }
+};
+
+/**
+ * Dec 15, 2026: On-demand, strictly capped (max 5 recent SOs) Zoho history hydration.
+ * Caches line items permanently into order_items so each historical SO is fetched at most once.
+ */
+exports.hydrateOrderPriceHistory = async (req, res, next) => {
+  try {
+    const { hydrateCustomerZohoHistory } = require('../services/customerPriceHistoryService');
+    const result = await hydrateCustomerZohoHistory(Number(req.params.id));
+    res.json({ success: true, data: result });
+  } catch (err) {
+    if (err.status) {
+      return res.status(err.status).json({ success: false, error: { code: err.code || 'ERROR', message: err.message } });
+    }
+    next(err);
+  }
+};

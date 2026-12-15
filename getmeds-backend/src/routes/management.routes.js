@@ -22,5 +22,8 @@ router.post('/orders/:id/cater', requireRole('management', 'admin'), c.caterOrde
 router.post('/orders/:id/cater/release', requireRole('management', 'admin'), c.releaseCaterOrder);
 // Dec 9, 2026: Shared Approval Queue Kanban lane (queued | later | held_returned).
 router.post('/orders/:id/lane', requireRole('management', 'admin'), c.setQueueLane);
+// Dec 15, 2026: Repeat-customer & per-medicine price history (local Postgres + capped on-demand Zoho hydrate).
+router.get('/orders/:id/price-history', c.getOrderPriceHistory);
+router.post('/orders/:id/price-history/hydrate', requireRole('management', 'admin'), c.hydrateOrderPriceHistory);
 
 module.exports = router;
