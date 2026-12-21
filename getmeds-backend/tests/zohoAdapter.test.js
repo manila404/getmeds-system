@@ -22,7 +22,9 @@ describe('ZohoAdapter contract — safety by design', () => {
   it('declares no delete/void/remove/destroy/write-off method anywhere on the base contract', () => {
     const methodNames = Object.getOwnPropertyNames(ZohoAdapter.prototype);
     const destructivePattern = /delete|void|remove|destroy|write.?off|purge/i;
-    const offenders = methodNames.filter((name) => destructivePattern.test(name));
+    // Dec 21, 2026 (Aaron): ONE named exception, on purpose — voidSalesOrder, used only to void a
+    // split order's second Sales Order once its lines are gone (orderSplitService). Still no delete.
+    const offenders = methodNames.filter((name) => destructivePattern.test(name) && name !== 'voidSalesOrder');
     expect(offenders).toEqual([]);
   });
 
@@ -237,7 +239,9 @@ describe('ZohoAdapter contract — named workflow writes only; no payment, conta
       /^(confirm|pack|ship|void|cancel|invoice|record|mark|deliver)[A-Z]/.test(n) ||
       /^create(Invoice|Package|Shipment|Payment)/.test(n)
     );
-    expect([...lifecycleWrites].sort()).toEqual([...WORKFLOW_METHODS].sort());
+    // Dec 21, 2026: + voidSalesOrder (a split order's emptied second Sales Order). Cancel and
+    // recording a payment stay out.
+    expect([...lifecycleWrites].sort()).toEqual([...WORKFLOW_METHODS, 'voidSalesOrder'].sort());
   });
 });
 

@@ -355,7 +355,7 @@ async function issueSalesOrderDr({
 
   // Strict Hard Entity Separation: only include lines belonging to `resolvedEntity`.
   const orderPrimaryEntity = normalizeEntityKey(order.invoicing_from || 'GPI');
-  const splits = await db.prepare('SELECT * FROM order_split_sales_orders WHERE order_id = ?').all(order.id);
+  const splits = await db.prepare("SELECT * FROM order_split_sales_orders WHERE order_id = ? AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')").all(order.id);
   const splitTarget = resolvedEntity !== orderPrimaryEntity
     ? splits.find((s) => normalizeEntityKey(s.invoicing_from) === resolvedEntity) || null
     : null;
@@ -1064,7 +1064,7 @@ async function finalizeZohoInvoiceForOrder({
      WHERE oi.order_id = ?
      ORDER BY oi.id
   `).all(order.id);
-  const splits = await db.prepare('SELECT * FROM order_split_sales_orders WHERE order_id = ?').all(order.id);
+  const splits = await db.prepare("SELECT * FROM order_split_sales_orders WHERE order_id = ? AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')").all(order.id);
   const glProofs = await db.prepare("SELECT file_type FROM payment_proofs WHERE order_id = ? AND lower(file_type) = 'gl' LIMIT 1").all(order.id);
 
   const classification = classifyOrder({
@@ -1305,7 +1305,7 @@ async function shipInvoicedOrderInZoho({
      WHERE oi.order_id = ?
      ORDER BY oi.id
   `).all(order.id);
-  const splits = await db.prepare('SELECT * FROM order_split_sales_orders WHERE order_id = ?').all(order.id);
+  const splits = await db.prepare("SELECT * FROM order_split_sales_orders WHERE order_id = ? AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')").all(order.id);
   const { primaryEntity, splitTarget, targetSoId } = resolveTargetSalesOrderForEntity({ order, splits, resolvedEntity });
 
   const claimableStatuses = [

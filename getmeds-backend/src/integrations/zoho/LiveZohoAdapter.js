@@ -1788,6 +1788,23 @@ class LiveZohoAdapter extends ZohoAdapter {
 
     return { code: 0, message: json.message || 'Sales Order confirmed' };
   }
+
+  /**
+   * Dec 21, 2026: POST /salesorders/{id}/status/void — see ZohoAdapter.voidSalesOrder. Passes the
+   * write lock's approved list like every other write. Not retried (same reasoning as confirm);
+   * an "already void" answer is the outcome we wanted.
+   */
+  async voidSalesOrder(salesorderId) {
+    if (!salesorderId) throw new Error('voidSalesOrder requires a Zoho Sales Order id');
+    try {
+      const json = await this._request('POST', `/salesorders/${salesorderId}/status/void`);
+      return { code: 0, message: (json && json.message) || 'Sales Order voided' };
+    } catch (err) {
+      const msg = String((err.zohoResponse && err.zohoResponse.message) || err.message || '');
+      if (/already.*void/i.test(msg)) return { code: 0, message: 'Sales Order was already void in Zoho', alreadyVoid: true };
+      throw err;
+    }
+  }
 }
 
 module.exports = LiveZohoAdapter;

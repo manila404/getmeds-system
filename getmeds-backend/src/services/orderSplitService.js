@@ -28,6 +28,16 @@ const { logEvent } = require('./auditService');
 const INVOICING_FROM_VALUES = ['2mg Incorporated', 'Getmeds Philippines Inc.'];
 
 /**
+ * Dec 21, 2026: a split row whose Sales Order was voided or deleted (zoho_so_status 'cancelled' /
+ * 'deleted') is kept for the record — and so a later Zoho webhook about that Sales Order still
+ * finds its own row instead of matching the order by its reference — but it is no longer part of
+ * the order: Finance, Dispatch, the DR, completion and the Zoho pull all skip it.
+ */
+const REMOVED_SPLIT_STATUSES = ['cancelled', 'deleted'];
+const ACTIVE_SPLIT_SQL = "COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')";
+const isActiveSplit = (row) => Boolean(row) && !REMOVED_SPLIT_STATUSES.includes(String(row.zoho_so_status || ''));
+
+/**
  * Splits a resolved-items array into the order's PRIMARY entity (whatever
  * the order's own top-level `invoicing_from` holds) and, if any line names
  * the OTHER entity, that entity's items.
@@ -88,8 +98,10 @@ function groupItemsByInvoicingFrom(items, orderInvoicingFrom) {
  * The split rows an order already has, keyed by invoicing_from for easy
  * lookup ({ '2mg Incorporated': row, ... }).
  */
-async function getSplitsForOrder(orderId) {
-  const rows = await db.prepare('SELECT * FROM order_split_sales_orders WHERE order_id = ?').all(orderId);
+async function getSplitsForOrder(orderId, { includeRemoved = false } = {}) {
+  const rows = await db.prepare(
+    `SELECT * FROM order_split_sales_orders WHERE order_id = ?${includeRemoved ? '' : ` AND ${ACTIVE_SPLIT_SQL}`} ORDER BY id`
+  ).all(orderId);
   const byEntity = {};
   for (const row of rows) byEntity[row.invoicing_from] = row;
   return { rows, byEntity };
@@ -182,6 +194,35 @@ async function createSplitSalesOrder({ orderId, getmedsOrderId, primaryPayload, 
     }
   }
 
+  // Dec 21, 2026: an earlier Sales Order for this entity was voided; the row is reused (one row
+  // per entity per order) and starts over — the voided one's number stays in the order's trail.
+  const removed = await db
+    .prepare('SELECT id, zoho_so_number FROM order_split_sales_orders WHERE order_id = ? AND invoicing_from = ?')
+    .get(orderId, splitInvoicingFrom);
+  if (removed) {
+    await db.prepare(
+      `UPDATE order_split_sales_orders SET
+         zoho_so_id = ?, zoho_so_number = ?, zoho_so_status = ?, zoho_sync_status = ?, zoho_sync_error = ?,
+         zoho_invoice_id = NULL, zoho_invoice_number = NULL, zoho_order_status = NULL, zoho_invoiced_status = NULL,
+         zoho_paid_status = NULL, zoho_shipped_status = NULL, zoho_package_id = NULL, zoho_package_number = NULL,
+         zoho_shipment_id = NULL, zoho_shipment_number = NULL, payment_status = 'pending',
+         payment_verified_by = NULL, payment_verified_at = NULL, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      zohoResult ? zohoResult.salesorder.salesorder_id : null,
+      zohoResult ? zohoResult.salesorder.salesorder_number : null,
+      zohoResult ? (zohoResult.salesorder.status || 'draft') : null,
+      zohoResult ? (dryRun ? 'skipped' : 'synced') : 'failed',
+      zohoError,
+      now,
+      removed.id
+    );
+    if (!zohoResult) {
+      await zohoRetryService.enqueue({ orderId, payload: splitPayload, error: zohoError, invoicingFrom: splitInvoicingFrom });
+    }
+    return { splitId: removed.id, zohoResult, zohoError };
+  }
+
   const inserted = await db
     .prepare(
       `INSERT INTO order_split_sales_orders (
@@ -228,7 +269,7 @@ async function createSplitSalesOrder({ orderId, getmedsOrderId, primaryPayload, 
  *
  * Returns { action, note }. Never throws.
  */
-async function pushItemsToSplit({ orderId, primaryPayload }) {
+async function pushItemsToSplit({ orderId, primaryPayload, actor = null }) {
   try {
     const order = await db.prepare('SELECT id, getmeds_order_id, invoicing_from FROM orders WHERE id = ?').get(orderId);
     if (!order) return { action: 'none', note: null };
@@ -241,12 +282,22 @@ async function pushItemsToSplit({ orderId, primaryPayload }) {
     const { rows, byEntity } = await getSplitsForOrder(orderId);
 
     if (!splitItems) {
+      // Dec 21, 2026 (Aaron): no lines are left for the other company, so its Sales Order is
+      // voided in Zoho instead of being left there (GM-20261221-0002 / SO-71976). Refused, and
+      // left alone, if it already has an invoice or a package.
       const left = rows.find((r) => r.zoho_so_id);
-      return left
-        ? { action: 'none', note: `No lines are left for ${left.invoicing_from}, so its Sales Order ${left.zoho_so_number || left.zoho_so_id} was not changed. Check it in Zoho.` }
-        : { action: 'none', note: null };
+      if (!left) return { action: 'none', note: null };
+      const v = await voidSplitSalesOrder({ orderId, split: left, actor, reason: 'none of the order\'s lines are on it any more (Edit Items)' });
+      return { action: v.ok ? 'voided' : 'failed', note: v.note };
     }
 
+    // Dec 21, 2026: the lines moved to the OTHER company than the one the split was for (the
+    // primary entity changed): the old split Sales Order goes, and a new one is made below.
+    for (const r of rows) {
+      if (r.invoicing_from !== splitInvoicingFrom && r.zoho_so_id) {
+        await voidSplitSalesOrder({ orderId, split: r, actor, reason: `its lines now belong to ${splitInvoicingFrom}` });
+      }
+    }
     const existing = byEntity[splitInvoicingFrom];
     if (existing && existing.zoho_so_id) {
       if (isDryRunMode()) return { action: 'skipped', note: 'Dry run: the split Sales Order was not contacted.' };
@@ -266,6 +317,77 @@ async function pushItemsToSplit({ orderId, primaryPayload }) {
   } catch (err) {
     return { action: 'failed', note: `The split Sales Order could not be updated: ${err.message}` };
   }
+}
+
+/**
+ * Dec 21, 2026 (Aaron): void a split order's second Sales Order in Zoho and take it off the order.
+ *
+ * WHY: an order approved as split (some lines invoiced from the other company) can later need to
+ * be ONE Sales Order — a line was moved by mistake (GM-20261221-0002: one packaging line set to
+ * 2mg made SO-71976). Edit Items moved the line back, but the second Sales Order stayed in Zoho,
+ * and the Zoho pull then copied its line back into the order, billing the packaging twice.
+ *
+ * Void, not delete (zohoWriteLock.js never deletes). Refused when the Sales Order already has an
+ * invoice, a package or a shipment — in Hub or in Zoho — because then goods or billing exist for
+ * it and a person must undo those first. The row stays (zoho_so_status = 'cancelled') so the
+ * record and later Zoho webhooks still resolve to it; every reader skips it (ACTIVE_SPLIT_SQL).
+ *
+ * Returns { ok, note, code }. Never throws.
+ */
+async function voidSplitSalesOrder({ orderId, split, actor = null, reason = '' }) {
+  const label = split.zoho_so_number || split.zoho_so_id || `the ${split.invoicing_from} Sales Order`;
+  try {
+    if (!isActiveSplit(split)) return { ok: true, code: 'ALREADY_VOID', note: `${label} was already voided.` };
+    const blockers = [];
+    if (split.zoho_invoice_id || split.zoho_invoice_number) blockers.push(`invoice ${split.zoho_invoice_number || ''}`.trim());
+    if (split.zoho_package_id) blockers.push('a package');
+    if (split.zoho_shipment_id) blockers.push('a shipment');
+
+    const dryRun = isDryRunMode() || String(split.zoho_so_id || '').startsWith('DRYRUN-');
+    if (!blockers.length && split.zoho_so_id && !dryRun) {
+      // What Zoho says now — an invoice made there directly never reached the Hub row.
+      const so = (await zoho.getSalesOrder(split.zoho_so_id))?.salesorder;
+      if (so) {
+        const st = String(so.status || '').toLowerCase();
+        if (['void', 'voided', 'cancelled'].includes(st)) {
+          await markSplitRemoved(orderId, split, actor, `${label} is already void in Zoho`, reason, true);
+          return { ok: true, code: 'ALREADY_VOID', note: `${label} was already void in Zoho; taken off the order.` };
+        }
+        const invs = (so.invoices || []).filter((i) => String(i.status || '').toLowerCase() !== 'void');
+        if (invs.length) blockers.push(`invoice ${invs.map((i) => i.invoice_number).join(', ')}`);
+        if ((so.packages || []).length) blockers.push('a package');
+      }
+    }
+    if (blockers.length) {
+      return {
+        ok: false, code: 'SPLIT_HAS_DOCUMENTS',
+        note: `${label} (${split.invoicing_from}) was NOT voided: it already has ${blockers.join(' and ')}. Undo that in Zoho first, then try again.`
+      };
+    }
+    if (split.zoho_so_id && !dryRun) await zoho.voidSalesOrder(split.zoho_so_id);
+    await markSplitRemoved(orderId, split, actor, dryRun ? `${label} taken off the order (dry run — Zoho not contacted)` : `${label} voided in Zoho`, reason, false);
+    return { ok: true, code: 'VOIDED', note: `${label} (${split.invoicing_from}) voided in Zoho — the order is one Sales Order now.` };
+  } catch (err) {
+    console.error(`[ORDER_SPLIT] void failed for ${label} on order ${orderId}:`, err.message);
+    return { ok: false, code: 'ZOHO_ERROR', note: `${label} could not be voided in Zoho: ${err.message}` };
+  }
+}
+
+async function markSplitRemoved(orderId, split, actor, what, reason, alreadyVoid) {
+  const now = new Date().toISOString();
+  await db.prepare("UPDATE order_split_sales_orders SET zoho_so_status = 'cancelled', zoho_sync_error = NULL, updated_at = ? WHERE id = ?").run(now, split.id);
+  await logEvent({
+    orderId,
+    eventType: 'ZOHO_SPLIT_SO_VOIDED',
+    actorId: actor?.id || null,
+    actorName: actor?.name || 'System',
+    actorRole: actor?.role || null,
+    notes: `[${split.invoicing_from}] ${what}${reason ? ` — ${reason}` : ''}. The order continues as one Sales Order.`,
+    metadata: {
+      invoicingFrom: split.invoicing_from, splitId: split.id, zohoSoId: split.zoho_so_id, zohoSoNumber: split.zoho_so_number,
+      previousSoStatus: split.zoho_so_status, previousPaymentStatus: split.payment_status, alreadyVoid: Boolean(alreadyVoid)
+    }
+  });
 }
 
 /**
@@ -349,6 +471,9 @@ async function pushDispatchActionToSplits({ orderId, kind, actor, dryRun, date, 
 
 module.exports = {
   INVOICING_FROM_VALUES,
+  ACTIVE_SPLIT_SQL,
+  isActiveSplit,
+  voidSplitSalesOrder,
   groupItemsByInvoicingFrom,
   getSplitsForOrder,
   createSplitSalesOrder,

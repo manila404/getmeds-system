@@ -146,6 +146,9 @@ router.post('/:id/resume', requireRole('management', 'admin'), c.resume);
 // product Zoho has since marked inactive) — see orders.controller.js's
 // updateItems for why this only works before order.zoho_so_id is set.
 router.patch('/:id/items', blockMedrepWritesOnImported, c.updateItems);
+// Dec 21, 2026: "this order should not be split" — the split Sales Order's lines go to the main
+// one and the split one is voided in Zoho. Management only.
+router.post('/:id/splits/:splitId/merge', requireRole('management', 'admin'), c.mergeSplitIntoPrimary);
 
 // ─── Attachments: proof of payment, and everything else (Sep 4, generalized Sep 5, 2026) ──
 //

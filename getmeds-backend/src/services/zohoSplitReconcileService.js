@@ -110,6 +110,10 @@ async function reconcileOneSplit(order, split, { actorName, source }) {
     else if (s.soStatus === 'cancelled') await log('ZOHO_SO_CANCELLED', 'Sales Order voided/cancelled in Zoho.');
     out.changes.push(`status ${s.soStatus}`);
   }
+  // Dec 21, 2026: a voided Sales Order is finished. Its lines are never brought back into the
+  // order (GM-20261221-0002: the 2mg line removed by Edit Items came back from SO-71976 and the
+  // packaging was billed twice), and nothing else on it is tracked any more.
+  if (s.soStatus === 'cancelled') return out;
 
   // Invoice: number and stage, then payment
   if (s.invoice) {
@@ -195,7 +199,7 @@ async function reconcileSplitOrders({ orderId, actorName = 'Auto Sync', source =
     if (!order || isImportedRef(order.getmeds_order_id)) return { splits: [], changed: false };
 
     const splits = await db
-      .prepare("SELECT * FROM order_split_sales_orders WHERE order_id = ? AND zoho_so_id IS NOT NULL AND COALESCE(zoho_so_status, '') <> 'deleted' ORDER BY id")
+      .prepare("SELECT * FROM order_split_sales_orders WHERE order_id = ? AND zoho_so_id IS NOT NULL AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted') ORDER BY id")
       .all(orderId);
     if (!splits.length) return { splits: [], changed: false };
 

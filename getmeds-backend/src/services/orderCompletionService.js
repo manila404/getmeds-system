@@ -85,7 +85,7 @@ async function isPaid(orderId, order = null) {
   // order_split_sales_orders row. `splits` is always empty for an order
   // with no split, so `.every()` over nothing is trivially true and this
   // changes nothing for the overwhelming default case.
-  const splits = await db.prepare('SELECT payment_status FROM order_split_sales_orders WHERE order_id = ?').all(orderId);
+  const splits = await db.prepare("SELECT payment_status FROM order_split_sales_orders WHERE order_id = ? AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')").all(orderId);
   const allSplitsPaid = splits.every((s) => s.payment_status === 'verified');
 
   if (primaryPaid && allSplitsPaid) return true;

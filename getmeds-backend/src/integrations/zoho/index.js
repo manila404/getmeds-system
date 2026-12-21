@@ -361,6 +361,8 @@ const facadeMethods = [
   // contract, the Live adapter and the Mock and still be `undefined` here,
   // and this is the only module any controller imports.
   'confirmSalesOrder',
+  // Dec 21, 2026: added in the same commit as the adapters (the lesson above).
+  'voidSalesOrder',
   // Sep 12, 2026: the Dispatch writes (see ZohoAdapter.js), added HERE on the
   // same day as the adapters, for the same reason. tests/zohoAdapter.test.js
   // checks every one of these is reachable through the facade.

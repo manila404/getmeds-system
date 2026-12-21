@@ -45,7 +45,7 @@ const { paidTermsRefusal } = require('../services/paidTermsGuard');
 const refundRequestService = require('../services/refundRequestService');
 // Sep 22, 2026: split-invoicing orders — one order, two Zoho Sales Orders.
 // See services/orderSplitService.js.
-const { groupItemsByInvoicingFrom, createSplitSalesOrder, getSplitsForOrder, pushItemsToSplit } = require('../services/orderSplitService');
+const { groupItemsByInvoicingFrom, createSplitSalesOrder, getSplitsForOrder, pushItemsToSplit, voidSplitSalesOrder, isActiveSplit } = require('../services/orderSplitService');
 const syncJobs = require('../services/syncJobs');
 const { getSyncState } = require('../services/syncState');
 // Sep 9, 2026: the Master Form collects a TIN, and Zoho refuses a Sales Order
@@ -1049,7 +1049,11 @@ exports.getById = async (req, res, next) => {
     // services/orderSplitService.js. Empty array for every order without
     // one, which is the overwhelming default and needs the frontend to
     // change nothing.
-    const { rows: splits } = await getSplitsForOrder(order.id);
+    // Dec 21, 2026: a voided split Sales Order is not part of the order any more, so `splits` stays
+    // the live ones (Finance, Dispatch and the print read it); the page lists voided ones apart.
+    const { rows: allSplits } = await getSplitsForOrder(order.id, { includeRemoved: true });
+    const splits = allSplits.filter(isActiveSplit);
+    const voidedSplits = allSplits.filter((s) => !isActiveSplit(s));
 
     // Dec 3, 2026: which Management user is currently catering this order.
     const lastMgmtCater = [...events].reverse().find((e) => ['MANAGEMENT_CATERED', 'MANAGEMENT_RELEASED'].includes(e.event_type));
@@ -1065,6 +1069,7 @@ exports.getById = async (req, res, next) => {
         payment,
         dispatch,
         splits,
+        voided_splits: voidedSplits,
         events: events.map((e) => ({ ...e, tier: tierOf(e.event_type) })),
         timeline: buildTimeline(order, events, splits)
       }
@@ -1495,7 +1500,7 @@ exports.retryZohoSync = async (req, res, next) => {
     // Oct 27, 2026: If a split entity was requested, retry that split entity
     if (requestedInvoicingFrom) {
       const split = await db.prepare(
-        'SELECT * FROM order_split_sales_orders WHERE order_id = ? AND invoicing_from = ?'
+        "SELECT * FROM order_split_sales_orders WHERE order_id = ? AND invoicing_from = ? AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')"
       ).get(order.id, requestedInvoicingFrom);
 
       if (!split) {
@@ -1531,7 +1536,7 @@ exports.retryZohoSync = async (req, res, next) => {
     // automatically target the unsynced split entity instead of rejecting with ALREADY_IN_ZOHO.
     if (order.zoho_so_id) {
       const unsyncedSplit = await db.prepare(
-        "SELECT * FROM order_split_sales_orders WHERE order_id = ? AND (zoho_so_id IS NULL OR zoho_sync_status = 'failed') ORDER BY id ASC LIMIT 1"
+        "SELECT * FROM order_split_sales_orders WHERE order_id = ? AND (zoho_so_id IS NULL OR zoho_sync_status = 'failed') AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted') ORDER BY id ASC LIMIT 1"
       ).get(order.id);
 
       // Nov 13, 2026: a split that has its Sales Order failed at the confirm, not the create.
@@ -5280,6 +5285,65 @@ exports.statusBeforeHold = statusBeforeHold;
 // recomputes total_amount. Logs one ORDER_ITEMS_EDITED audit entry with a
 // before/after summary so it's obvious from the trail alone what changed
 // and why, without needing to diff raw item rows.
+/**
+ * POST /api/orders/:id/splits/:splitId/merge — Dec 21, 2026 (Aaron).
+ *
+ * "This order should not be split": Management moves every line of the split company's Sales
+ * Order onto the main Sales Order and the split one is VOIDED in Zoho (GM-20261221-0002 /
+ * SO-71976). Order of steps, chosen so a failure can never leave the lines on BOTH Sales Orders:
+ *   1. void the split Sales Order (refused if it has an invoice / package / shipment)
+ *   2. move its lines to the order's own company (order_items.invoicing_from = NULL)
+ *   3. push the main Sales Order with every line
+ * If step 3 fails the Hub already holds the right lines, and saving Edit Items again pushes them.
+ * Refused while the main Sales Order is invoiced (its invoice would not follow) or the order is
+ * closed. Before the order reaches Zoho there is nothing to void: Edit Items does it.
+ */
+exports.mergeSplitIntoPrimary = async (req, res, next) => {
+  try {
+    const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
+    if (!order) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Order not found' } });
+    const split = await db.prepare('SELECT * FROM order_split_sales_orders WHERE id = ? AND order_id = ?').get(req.params.splitId, order.id);
+    if (!split) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'That Sales Order is not part of this order.' } });
+    const fail = (status, code, message) => res.status(status).json({ success: false, error: { code, message } });
+    if (!isActiveSplit(split)) return fail(409, 'ALREADY_VOID', `${split.zoho_so_number || 'This Sales Order'} is already voided.`);
+    if (stateMachine.isTerminal(order.status)) return fail(409, 'CONFLICT', `Order is ${order.status} — it can no longer be changed.`);
+    if (!order.zoho_so_id) return fail(409, 'NO_MAIN_SO', 'The main Sales Order is not in Zoho yet. Use Edit Items to move the lines to one company instead.');
+    if (order.zoho_invoice_id || order.zoho_invoice_number) {
+      return fail(409, 'MAIN_SO_INVOICED', `The main Sales Order is already invoiced (${order.zoho_invoice_number || 'invoice'}), so lines cannot be added to it. Fix it in Zoho.`);
+    }
+
+    const actor = { id: req.user.id, name: req.user.name || req.user.username, role: req.user.role };
+    const voided = await voidSplitSalesOrder({ orderId: order.id, split, actor, reason: 'Management moved its lines to the main Sales Order' });
+    if (!voided.ok) return fail(409, voided.code || 'NOT_VOIDED', voided.note);
+
+    const moved = await db.prepare(
+      'SELECT oi.id, oi.quantity, p.name FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND oi.invoicing_from = ?'
+    ).all(order.id, split.invoicing_from);
+    await db.prepare('UPDATE order_items SET invoicing_from = NULL WHERE order_id = ? AND invoicing_from = ?').run(order.id, split.invoicing_from);
+
+    let zohoPushed = false;
+    let zohoError = null;
+    try {
+      await zoho.updateSalesOrder(order.zoho_so_id, await buildZohoSalesOrderPayload(order.id));
+      zohoPushed = true;
+    } catch (err) {
+      zohoError = err.message;
+    }
+    const movedText = moved.map((m) => `${m.quantity}x ${m.name || 'item'}`).join(', ') || 'no lines';
+    await logEvent({
+      orderId: order.id,
+      eventType: 'ORDER_SPLIT_MERGED',
+      actorId: actor.id,
+      actorName: actor.name,
+      actorRole: actor.role,
+      notes: `${actor.name} made this order one Sales Order: ${movedText} moved from ${split.invoicing_from} (${split.zoho_so_number || 'split'}, now voided) to ${order.zoho_so_number || 'the main Sales Order'}. ` +
+        (zohoPushed ? 'Pushed to Zoho.' : `Could NOT push the main Sales Order to Zoho — ${zohoError}. Open Edit Items and save to push again.`),
+      metadata: { splitId: split.id, invoicingFrom: split.invoicing_from, voidedSoNumber: split.zoho_so_number, movedItemIds: moved.map((m) => m.id), zoho_pushed: zohoPushed, zoho_error: zohoError }
+    });
+    res.json({ success: true, data: { voided: split.zoho_so_number, moved: moved.length, zoho_pushed: zohoPushed, zoho_error: zohoError, note: voided.note } });
+  } catch (err) { next(err); }
+};
+
 exports.updateItems = async (req, res, next) => {
   try {
     const order = await db.prepare('SELECT * FROM orders WHERE id = ?').get(req.params.id);
@@ -5501,7 +5565,10 @@ exports.updateItems = async (req, res, next) => {
         await zoho.updateSalesOrder(order.zoho_so_id, freshPayload);
         zohoPushed = true;
         // Oct 16, 2026: a split order's other Sales Order gets its own lines.
-        const splitPush = await pushItemsToSplit({ orderId: order.id, primaryPayload: freshPayload });
+        const splitPush = await pushItemsToSplit({
+          orderId: order.id, primaryPayload: freshPayload,
+          actor: { id: req.user.id, name: req.user.name || req.user.username, role: req.user.role }
+        });
         splitNote = splitPush.note;
       } catch (err) {
         zohoError = err.message;

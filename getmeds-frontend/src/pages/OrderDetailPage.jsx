@@ -517,6 +517,21 @@ const OrderDetailPage = () => {
     onError: (err) => toast.error(err.response?.data?.error?.message || 'Retry failed')
   });
 
+  // Dec 21, 2026: "this order should not be split" — the split Sales Order's lines go to the
+  // main one and the split one is voided in Zoho (GM-20261221-0002 / SO-71976).
+  const [mergeConfirm, setMergeConfirm] = useState(null);
+  const mergeSplitMutation = useMutation({
+    mutationFn: (splitId) => client.post(`/api/orders/${id}/splits/${splitId}/merge`).then((r) => r.data),
+    onSuccess: (res) => {
+      const d = res?.data || {};
+      if (d.zoho_pushed) toast.success(`${d.voided || 'The split Sales Order'} voided — the order is one Sales Order now.`, { duration: 8000 });
+      else toast.error(`${d.voided || 'The split Sales Order'} was voided, but the main Sales Order could not be updated in Zoho: ${d.zoho_error}. Open Edit Items and save to push it again.`, { duration: 12000 });
+      setMergeConfirm(null);
+      qc.invalidateQueries({ queryKey: ['order', id] });
+    },
+    onError: (err) => { toast.error(err.response?.data?.error?.message || 'Could not make it one Sales Order', { duration: 10000 }); setMergeConfirm(null); }
+  });
+
   // Dec 14, 2026: Zoho refuses a Sales Order for a business customer with no
   // TIN ("Please Add Customer TIN"). Save the TIN on the customer (pushed to
   // the Zoho contact's cf_tin), then retry the sync in one click.
@@ -1112,7 +1127,7 @@ const OrderDetailPage = () => {
   // Sep 22, 2026: splits — a split-invoicing order's SECOND Sales Order(s).
   // Empty for every order without one, which is the overwhelming default.
   // See services/orderSplitService.js on the backend.
-  const { order, items = [], payment, dispatch, splits = [], events = [], timeline } = data?.data || {};
+  const { order, items = [], payment, dispatch, splits = [], voided_splits: voidedSplits = [], events = [], timeline } = data?.data || {};
   // Sep 26, 2026: every Sales Order this order is in, e.g. " (SO-67981 and SO-67982)".
   const soNumbers = order
     ? (() => {
@@ -1730,7 +1745,52 @@ const OrderDetailPage = () => {
                     </div>
                   )}
                 </div>
+                {/* Dec 21, 2026: Management can make the order one Sales Order again. Offered only
+                    while neither Sales Order has gone further than confirmed (no invoice, package
+                    or shipment on the split; main one not invoiced) — the server checks Zoho too. */}
+                {isManagementUser && s.zoho_so_id && order.zoho_so_id && !order.zoho_invoice_number && !order.zoho_invoice_id &&
+                  !s.zoho_invoice_number && !s.zoho_package_id && !s.zoho_shipment_id && !['cancelled', 'completed', 'deleted'].includes(order.status) && (() => {
+                  const lineCount = items.filter((it) => it.invoicing_from === s.invoicing_from).length;
+                  return mergeConfirm === s.id ? (
+                    <div className="mt-2 rounded-md border border-state-warning bg-state-warning-light/60 p-2 text-xs text-amber-900" onClick={(e) => e.stopPropagation()}>
+                      <p>
+                        Void <b>{s.zoho_so_number}</b> in Zoho and move its {lineCount} line{lineCount === 1 ? '' : 's'} to <b>{order.zoho_so_number}</b> ({order.invoicing_from})?
+                        The order total does not change. A duplicate line can be removed afterwards with Edit Items.
+                      </p>
+                      <div className="mt-1.5 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={mergeSplitMutation.isPending}
+                          onClick={() => mergeSplitMutation.mutate(s.id)}
+                          className="px-2.5 py-1 rounded bg-amber-700 text-white font-medium hover:bg-amber-800 disabled:opacity-50"
+                        >
+                          {mergeSplitMutation.isPending ? 'Working…' : `Void ${s.zoho_so_number} & make one SO`}
+                        </button>
+                        <button type="button" onClick={() => setMergeConfirm(null)} className="px-2.5 py-1 rounded border border-slate-300 bg-white text-ink-primary hover:bg-surface">
+                          Keep split
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); setMergeConfirm(s.id); }}
+                      title={`This order should not be split: move ${s.invoicing_from}'s lines to ${order.zoho_so_number} and void ${s.zoho_so_number} in Zoho`}
+                      className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 text-xs text-ink-primary hover:bg-surface"
+                    >
+                      Not split? Move to one Sales Order
+                    </button>
+                  );
+                })()}
               </div>
+            ))}
+
+            {/* Dec 21, 2026: a split Sales Order voided because the order became one Sales Order. */}
+            {voidedSplits.map((s) => (
+              <p key={`void-${s.id}`} className="mt-2 pt-2 border-t border-dashed border-slate-200 text-[11px] text-ink-secondary">
+                {s.invoicing_from}: <span className="line-through">SO: {s.zoho_so_number || '—'}</span>{' '}
+                <span className="ml-1 bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded">voided — order is one Sales Order</span>
+              </p>
             ))}
 
             {/* Dec 14, 2026: why the last push to Zoho failed, in plain words.

@@ -456,7 +456,7 @@ async function loadOrderWithItemsForBatches(orderId) {
              zoho_invoiced_status, zoho_package_id, zoho_package_number,
              zoho_shipment_id, zoho_shipment_number, zoho_shipped_status, payment_status
         FROM order_split_sales_orders
-       WHERE order_id = ?
+       WHERE order_id = ? AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')
        ORDER BY id
     `).all(order.id),
     hasDrTable

@@ -569,6 +569,19 @@ class ZohoAdapter {
   }
 
   /**
+   * Dec 21, 2026 (Aaron): voids a Sales Order — POST /salesorders/{id}/status/void. Used ONLY for
+   * a split order's second Sales Order once none of the order's lines are on it any more
+   * (services/orderSplitService.js voidSplitSalesOrder, which first checks it has no invoice or
+   * package). Void, not delete: the number stays in Zoho's history; deleting stays refused by
+   * zohoWriteLock.js.
+   * @param {string} salesorderId
+   * @returns {Promise<{code:number, message:string, alreadyVoid?:boolean}>}
+   */
+  async voidSalesOrder(salesorderId) {
+    throw new Error('Not implemented');
+  }
+
+  /**
    * Toggle a simulated outage, for demoing "Zoho is down" on demand
    * (Test Mode only calls this). Meaningful only for MockZohoAdapter — the
    * base implementation is a no-op so calling this against LiveZohoAdapter

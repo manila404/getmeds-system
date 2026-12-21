@@ -30,7 +30,6 @@ test('every write the adapter makes today is approved', () => {
 
 test('soft deletes and anything else not on the list are refused', () => {
   blocked('POST', '/invoices/123/status/void');
-  blocked('POST', '/salesorders/123/status/void');
   blocked('POST', '/contacts/123/inactive');
   blocked('POST', '/items/123/inactive');
   blocked('POST', '/creditnotes');
@@ -38,6 +37,13 @@ test('soft deletes and anything else not on the list are refused', () => {
   blocked('PATCH', '/salesorders/123');
   blocked('POST', '/salesorders/123/extra');        // approved paths match exactly, not by prefix
   blocked('PUT', '/salesorders/123/../../items/1');
+});
+
+test('voiding a Sales Order is approved — a split order\'s second one (Dec 21, 2026); deleting it never is', () => {
+  expect(allowed('POST', '/salesorders/123/status/void')).toBe(true);
+  blocked('DELETE', '/salesorders/123');
+  blocked('POST', '/salesorders/123/status/void/extra');
+  blocked('POST', '/invoices/123/status/void');
 });
 
 test('editing an invoice is allowed only for the correction script (Nov 28, 2026)', () => {

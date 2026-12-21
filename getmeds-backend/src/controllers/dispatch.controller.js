@@ -48,7 +48,7 @@ async function attachClassifications(orderRows) {
                zoho_invoiced_status, zoho_package_id, zoho_package_number,
                zoho_shipment_id, zoho_shipment_number, zoho_shipped_status, payment_status
           FROM order_split_sales_orders
-         WHERE order_id = ANY(?)
+         WHERE order_id = ANY(?) AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')
          ORDER BY id
       `).all([ids])
     : [];
@@ -324,7 +324,7 @@ exports.getQueue = async (req, res, next) => {
         SELECT COUNT(*) AS split_count,
                STRING_AGG(s.invoicing_from, ', ' ORDER BY s.invoicing_from) AS split_entities
           FROM order_split_sales_orders s
-         WHERE s.order_id = o.id
+         WHERE s.order_id = o.id AND COALESCE(s.zoho_so_status, '') NOT IN ('cancelled', 'deleted')
       ) sso ON TRUE`;
 
     // Sep 15, 2026: paged (25 by default) and searchable. Unpaged, the
@@ -512,7 +512,7 @@ exports.getRecent = async (req, res, next) => {
       ) dr ON TRUE
       LEFT JOIN users du ON du.id = dr.dispatched_by`;
 
-    const hasAnyZohoSo = '(o.zoho_so_id IS NOT NULL OR EXISTS (SELECT 1 FROM order_split_sales_orders s WHERE s.order_id = o.id AND s.zoho_so_id IS NOT NULL))';
+    const hasAnyZohoSo = "(o.zoho_so_id IS NOT NULL OR EXISTS (SELECT 1 FROM order_split_sales_orders s WHERE s.order_id = o.id AND s.zoho_so_id IS NOT NULL AND COALESCE(s.zoho_so_status, '') NOT IN ('cancelled', 'deleted')))";
 
     // One array argument each: see db/pg.js's flatten().
     const drafts = await db.prepare(`

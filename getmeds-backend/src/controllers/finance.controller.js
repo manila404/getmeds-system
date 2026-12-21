@@ -170,7 +170,7 @@ const QUEUE_ROW_SELECT = `
            COUNT(*) FILTER (WHERE s.payment_status = 'pending') AS split_pending_count,
            STRING_AGG(s.invoicing_from, ', ' ORDER BY s.invoicing_from) AS split_entities
       FROM order_split_sales_orders s
-     WHERE s.order_id = o.id
+     WHERE s.order_id = o.id AND COALESCE(s.zoho_so_status, '') NOT IN ('cancelled', 'deleted')
   ) sso ON TRUE
 `;
 
@@ -883,7 +883,7 @@ exports.verifyAccount = async (req, res, next) => {
     // Zoho when any of their entities has one.
     if (approved && !order.zoho_so_id) {
       const splitSo = await db
-        .prepare('SELECT COUNT(*) AS n FROM order_split_sales_orders WHERE order_id = ? AND zoho_so_id IS NOT NULL')
+        .prepare("SELECT COUNT(*) AS n FROM order_split_sales_orders WHERE order_id = ? AND zoho_so_id IS NOT NULL AND COALESCE(zoho_so_status, '') NOT IN ('cancelled', 'deleted')")
         .get(order.id);
       if (!(Number(splitSo?.n) > 0)) {
         return res.status(409).json({
@@ -1178,6 +1178,10 @@ exports.verifySplitAccount = async (req, res, next) => {
 
     const split = await db.prepare('SELECT * FROM order_split_sales_orders WHERE id = ? AND order_id = ?').get(req.params.splitId, order.id);
     if (!split) return res.status(404).json({ success: false, error: { code: 'NOT_FOUND', message: 'Split Sales Order not found on this order' } });
+    // Dec 21, 2026: a split whose Sales Order was voided (its lines moved to the main one) is not verified.
+    if (['cancelled', 'deleted'].includes(String(split.zoho_so_status || ''))) {
+      return res.status(409).json({ success: false, error: { code: 'SPLIT_VOIDED', message: `${split.zoho_so_number || 'This Sales Order'} was voided — nothing to verify for ${split.invoicing_from}.` } });
+    }
 
     if (order.status !== 'ready_for_finance_verified') {
       return res.status(409).json({

@@ -1085,6 +1085,22 @@ class MockZohoAdapter extends ZohoAdapter {
     this._log(`[ZOHO_MOCK] Would POST /salesorders/${salesorderId}/status/confirmed`);
     return { code: 0, message: 'Sales Order confirmed [MOCK MODE]' };
   }
+
+  /** Dec 21, 2026: see ZohoAdapter.voidSalesOrder. */
+  async voidSalesOrder(salesorderId) {
+    const salesorder = this._salesOrders.get(salesorderId);
+    if (!salesorder) {
+      // A mock restart forgets its Sales Orders; the Hub's record is what is being tested.
+      this._log(`[ZOHO_MOCK] Would POST /salesorders/${salesorderId}/status/void (not in mock memory)`);
+      return { code: 0, message: 'Sales Order voided [MOCK MODE]' };
+    }
+    if (String(salesorder.status || '').toLowerCase() === 'void') {
+      return { code: 0, message: 'Sales Order was already void [MOCK MODE]', alreadyVoid: true };
+    }
+    salesorder.status = 'void';
+    this._log(`[ZOHO_MOCK] Would POST /salesorders/${salesorderId}/status/void`);
+    return { code: 0, message: 'Sales Order voided [MOCK MODE]' };
+  }
 }
 
 module.exports = MockZohoAdapter;

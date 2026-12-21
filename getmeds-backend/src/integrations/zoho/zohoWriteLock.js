@@ -36,6 +36,10 @@ const APPROVED_WRITES = [
   write('PUT', '/salesorders/:id', 'edit an order that is already in Zoho'),
   write('POST', '/salesorders/:id/status/confirmed', "Finance's Verify confirms the Sales Order"),
   write('POST', '/salesorders/:id/attachment', 'attach payment proof to the Sales Order'),
+  // Dec 21, 2026 (Aaron): a split order's second Sales Order is voided when none of the order's
+  // lines are on it any more (moved to the main Sales Order, or removed). Only from
+  // orderSplitService.voidSplitSalesOrder, and only while it has no invoice or package.
+  write('POST', '/salesorders/:id/status/void', "void a split order's second Sales Order once its lines are gone"),
   write('POST', '/contacts', 'create a customer from the order form'),
   write('PUT', '/contacts/:id', "update a customer's TIN / TDS"),
   // Nov 26, 2026: a new customer's BIR 2303 / LTO / permits onto the Zoho customer itself.
