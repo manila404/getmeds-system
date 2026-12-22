@@ -1,0 +1,12 @@
+# Internal company system - not a public website. Nothing here belongs in search.
+#
+# Every response from this host carries "X-Robots-Tag: noindex, nofollow"
+# (and index.html has <meta name="robots" content="noindex, nofollow">).
+# Crawling is deliberately left OPEN for now: Google only drops a page that
+# is already indexed after it re-crawls it and sees that noindex. A
+# "Disallow: /" here would stop that re-crawl and freeze the old listings.
+#
+# Once Search Console shows 0 indexed pages for this host, this can be
+# changed to "Disallow: /".
+User-agent: *
+Allow: /
