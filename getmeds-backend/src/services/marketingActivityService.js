@@ -2549,6 +2549,25 @@ function scheduleReroute(delayMs = Number(process.env.MA_REROUTE_DELAY_MS ?? 500
   if (_rerouteTimer.unref) _rerouteTimer.unref();
 }
 
+/**
+ * Dec 22, 2026: build the per-client groups for the Excel export.
+ * Takes the list() result (lightweight rows) and loads full records + client target progress.
+ */
+async function exportGroups(user, listRows) {
+  const targets = require('./maClientTargets');
+  const groups = [];
+  for (const row of listRows) {
+    const ma = await db.prepare('SELECT * FROM ma_requests WHERE id = ?').get(row.id);
+    if (!ma || !ma.target_customers) {
+      groups.push({ ma: { ...row, activity_types: ma ? ma.activity_types : '[]', roi_remarks: ma ? ma.roi_remarks : '' }, clients: [] });
+      continue;
+    }
+    const { rows: clients } = await targets.progress(ma);
+    groups.push({ ma: { ...row, activity_types: ma.activity_types, roi_remarks: ma.roi_remarks }, clients });
+  }
+  return groups;
+}
+
 module.exports = {
   isEnabled, MaError,
   formOptions, financeOptions, teamOptions, getRoutes, setRoute, setDepartmentMap, previewRoute, routePeople,
@@ -2558,5 +2577,5 @@ module.exports = {
   submitLiquidation, returnLiquidation, postAdvance, postLiquidation,
   romiPreview, recordActuals, liveStamp,
   runReminders, rerouteOpen, scheduleReroute, setTargets, setTargetRange, headEdit, setTeamDepartment, targetCheck, clientTargets, clientActivity, commitmentSettings, setCommitmentMonths,
-  mktgNo, liqNo, journalNotes, suggestedPic, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
+  mktgNo, liqNo, journalNotes, suggestedPic, exportGroups, _hashToken: hashToken, _clearCaches, _manilaDate: manilaDate
 };

@@ -43,6 +43,7 @@ router.put('/settings/commitment', requireRole('admin'), c.setCommitmentMonths);
 router.get('/client-targets/check', requireRole(...ALL), c.targetCheck);
 router.get('/client-targets', requireRole(...ANY), c.clientTargets);
 router.get('/client-targets/:maId/:customerId/activity', requireRole(...ANY), c.clientActivity);
+router.get('/export', requireRole(...ANY), c.exportXlsx);
 router.get('/', requireRole(...ANY), c.list);
 router.post('/', requireRole('medrep', 'team_lead', 'management', 'admin'), c.create);
 router.get('/:id', requireRole(...ANY), c.detail);

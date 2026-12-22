@@ -1,6 +1,7 @@
 'use strict';
 
 const svc = require('../services/marketingActivityService');
+const { buildMarketingExportWorkbook } = require('../services/maExportXlsx');
 
 /**
  * Marketing Activities (Dec 3, 2026). Thin HTTP layer over services/marketingActivityService.js;
@@ -81,6 +82,25 @@ exports.setDepartmentMap = wrap((req) => svc.setDepartmentMap(req.user, body(req
 exports.setTeamDepartment = wrap((req) => svc.setTeamDepartment(req.user, body(req).channel_id, body(req).department));
 exports.previewRoute = wrap((req) => svc.previewRoute(req.query.department, req.query.user_id));
 exports.routePeople = wrap(() => svc.routePeople());
+
+// Dec 22, 2026: export the filtered list as a formatted Excel file, one row per target client.
+exports.exportXlsx = async (req, res, next) => {
+  if (!svc.isEnabled()) return res.status(404).json({ success: false, error: { code: 'FEATURE_OFF', message: 'Marketing Activities is not switched on.' } });
+  try {
+    const rows = await svc.list(req.user, { scope: String(req.query.scope || 'all'), status: req.query.status });
+    const groups = await svc.exportGroups(req.user, rows);
+    const file = await buildMarketingExportWorkbook(groups);
+    res.set({
+      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'Content-Disposition': 'attachment; filename="marketing-activities.xlsx"',
+      'Cache-Control': 'no-store'
+    });
+    res.send(file);
+  } catch (err) {
+    if (err instanceof svc.MaError) return res.status(err.status).json({ success: false, error: { code: err.code, message: err.message } });
+    next(err);
+  }
+};
 
 // The emailed link — no login; the token is the credential.
 exports.approvalView = wrap((req) => svc.approvalView(req.params.token));

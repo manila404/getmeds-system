@@ -1,7 +1,8 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { Loader2, PlusCircle, Layers, Hourglass, Undo2, Landmark, CalendarClock, CheckCircle2, X, Target } from 'lucide-react';
+import { Loader2, PlusCircle, Layers, Hourglass, Undo2, Landmark, CalendarClock, CheckCircle2, X, Target, Download } from 'lucide-react';
+import toast from 'react-hot-toast';
 import client from '../../api/client';
 import { useAuth } from '../../hooks/useAuth';
 import { StatusPill, peso, fmtDate, errText, useMarketingWaitingCount, useMarketingLive } from './maShared';
@@ -91,6 +92,22 @@ const MarketingListPage = () => {
   });
   const rows = card ? (data || []).filter((m) => card.statuses.includes(m.status)) : (data || []);
 
+  const [exporting, setExporting] = useState(false);
+  const exportXlsx = async () => {
+    setExporting(true);
+    try {
+      const p = { scope: tab };
+      if (card) p.status = card.statuses.join(',');
+      const resp = await client.get('/api/marketing/export', { params: p, responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([resp.data]));
+      const a = document.createElement('a');
+      a.href = url; a.download = 'marketing-activities.xlsx'; a.click();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err?.response?.data?.error?.message || 'Excel export failed.');
+    } finally { setExporting(false); }
+  };
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -102,6 +119,10 @@ const MarketingListPage = () => {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+        <button type="button" onClick={exportXlsx} disabled={exporting || isLoading}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-ink-primary hover:bg-slate-50 disabled:opacity-50">
+          {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />} Export Excel
+        </button>
         {/* Dec 7, 2026: each tagged client against its own target and commitment date. */}
         <Link to="/marketing/client-targets" className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-semibold text-ink-primary hover:bg-slate-50">
           <Target size={16} /> Client targets
