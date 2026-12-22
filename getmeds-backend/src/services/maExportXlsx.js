@@ -115,7 +115,7 @@ async function buildMarketingExportWorkbook(groups) {
         isFirst.value ? remarks : null,
         hasDocs ? docList : null,
         hasDocs ? achieved : null,
-        hasDocs && expected ? achieved / expected : null
+        expected ? (hasDocs ? achieved / expected : 0) : null
       ]);
       isFirst.value = false;
     }
