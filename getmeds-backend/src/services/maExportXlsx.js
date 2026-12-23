@@ -4,8 +4,9 @@
  * Marketing Activities export as a formatted Excel file (Dec 22, 2026).
  *
  * One row per target client, grouped under their MKTG, with a TOTAL row per MKTG.
+ * MAs without target clients get a single row with all their info (no bare TOTAL).
  * Fund Requested per client = target_amount / 10. Expected ROI = target_amount.
- * ROI % per client = generated / expected × 100. Blank when there is no data yet.
+ * ROI % per client = generated / expected × 100. 0.0% when no invoices yet.
  */
 
 const ExcelJS = require('exceljs');
@@ -13,6 +14,7 @@ const ExcelJS = require('exceljs');
 const COLS = [
   { header: 'DATE FILED', width: 14 },
   { header: 'Name of the Requesting Personnel', width: 28 },
+  { header: 'Department', width: 18 },
   { header: 'TYPE OF ACTIVITY', width: 22 },
   { header: 'Target Client / Client Group', width: 30 },
   { header: 'Marketing Activity Title', width: 30 },
@@ -24,6 +26,9 @@ const COLS = [
   { header: 'GENERATED ROI', width: 18 },
   { header: 'ROI %', width: 10 }
 ];
+
+const MONEY_COLS = [8, 9, 12];
+const PCT_COL = 13;
 
 const MONEY = '#,##0.00;[Red]-#,##0.00';
 const PCT = '0.0%';
@@ -45,18 +50,21 @@ function addRow(ws, values, opts = {}) {
   const row = ws.addRow(values);
   row.eachCell({ includeEmpty: true }, (cell, n) => {
     cell.border = BORDER;
-    cell.alignment = { vertical: 'middle', horizontal: [7, 8, 11].includes(n) ? 'right' : n === 12 ? 'center' : 'left', wrapText: n === 10 };
-    if ([7, 8, 11].includes(n)) cell.numFmt = MONEY;
-    if (n === 12) cell.numFmt = PCT;
+    cell.alignment = { vertical: 'middle', horizontal: MONEY_COLS.includes(n) ? 'right' : n === PCT_COL ? 'center' : 'left', wrapText: n === 11 };
+    if (MONEY_COLS.includes(n)) cell.numFmt = MONEY;
+    if (n === PCT_COL) cell.numFmt = PCT;
     if (opts.bold) cell.font = { bold: true };
     if (opts.fill) cell.fill = opts.fill;
   });
   return row;
 }
 
+function parseTypes(raw) {
+  try { return JSON.parse(raw || '[]').join(', '); } catch { return ''; }
+}
+
 /**
  * @param {{ ma, clients: [{ name, target_amount, docs, achieved }] }[]} groups
- *   Each group is one MKTG with its per-client progress from maClientTargets.progress().
  */
 async function buildMarketingExportWorkbook(groups) {
   const wb = new ExcelJS.Workbook();
@@ -69,7 +77,6 @@ async function buildMarketingExportWorkbook(groups) {
   });
   ws.columns = COLS.map((c) => ({ width: c.width }));
 
-  // Header row
   const hdr = ws.addRow(COLS.map((c) => c.header));
   hdr.eachCell((cell) => {
     cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
@@ -80,19 +87,29 @@ async function buildMarketingExportWorkbook(groups) {
   hdr.height = 30;
 
   for (const { ma, clients } of groups) {
-    const activityTypes = (() => {
-      try { return JSON.parse(ma.activity_types || '[]').join(', '); } catch { return ''; }
-    })();
+    const activityTypes = parseTypes(ma.activity_types);
     const dateFiled = fmtDate(ma.created_at);
     const startDate = fmtDate(ma.start_date);
     const totalRequested = Number(ma.total_requested) || 0;
+    const expectedTotal = totalRequested * 10;
     const remarks = ma.roi_remarks || '';
+    const dept = ma.department || '';
+
+    if (!clients.length) {
+      // No target clients — single row with all MA info
+      addRow(ws, [
+        dateFiled, ma.requester_name || '', dept, activityTypes, null,
+        ma.title || '', startDate,
+        totalRequested || null, expectedTotal || null,
+        remarks, null, null, null
+      ]);
+      continue;
+    }
 
     let maGeneratedTotal = 0;
     let maExpectedTotal = 0;
+    let isFirst = true;
 
-    // Per-client rows
-    const isFirst = { value: true };
     for (const cl of clients) {
       const expected = Number(cl.target_amount) || 0;
       const fund = expected / 10;
@@ -104,25 +121,25 @@ async function buildMarketingExportWorkbook(groups) {
       maExpectedTotal += expected;
 
       addRow(ws, [
-        isFirst.value ? dateFiled : null,
-        isFirst.value ? (ma.requester_name || '') : null,
-        isFirst.value ? activityTypes : null,
+        isFirst ? dateFiled : null,
+        isFirst ? (ma.requester_name || '') : null,
+        isFirst ? dept : null,
+        isFirst ? activityTypes : null,
         cl.name || '',
-        isFirst.value ? (ma.title || '') : null,
-        isFirst.value ? startDate : null,
+        isFirst ? (ma.title || '') : null,
+        isFirst ? startDate : null,
         fund || null,
         expected || null,
-        isFirst.value ? remarks : null,
+        isFirst ? remarks : null,
         hasDocs ? docList : null,
         hasDocs ? achieved : null,
         expected ? (hasDocs ? achieved / expected : 0) : null
       ]);
-      isFirst.value = false;
+      isFirst = false;
     }
 
-    // TOTAL row
     addRow(ws, [
-      null, null, null, 'TOTAL', null, null,
+      null, null, null, null, 'TOTAL', null, null,
       totalRequested || null,
       maExpectedTotal || null,
       null, null,
