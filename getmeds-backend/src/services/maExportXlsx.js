@@ -96,9 +96,8 @@ async function buildMarketingExportWorkbook(groups) {
     const dept = ma.department || '';
 
     if (!clients.length) {
-      // No target clients — single row with all MA info
       addRow(ws, [
-        dateFiled, ma.requester_name || '', dept, activityTypes, null,
+        dateFiled, ma.requester_name || '', dept, activityTypes, 'No target allocated',
         ma.title || '', startDate,
         totalRequested || null, expectedTotal || null,
         remarks, null, null, null
